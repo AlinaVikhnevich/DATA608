@@ -1,0 +1,594 @@
+---
+title: "Story 1: Housing Policy and Affordability"
+subtitle: "Alina Vikhnevich | CUNY SPS | Fall 2026 | DATA 608 | Story 1"
+format:
+  html: default
+  pdf:
+    fig-pos: 'H'
+    include-in-header:
+      text: |
+        \usepackage{fvextra}
+        \fvset{breaklines=true, breakanywhere=true}
+execute:
+  echo: false
+editor: 
+  markdown: 
+    wrap: 72
+---
+
+```{r}
+#| include: false
+
+library(tidyverse)
+library(ggpattern)
+library(ggplot2)
+library(readxl)
+library(scales)
+library(ggrepel)
+library(patchwork)
+library(magick)
+
+
+```
+
+## Overview
+
+For this assignment, you are assuming the role for a data scientist
+working for a city government and you have been tasked with providing
+technical advice to the mayor and city council about whether or not
+permitting reform could help address housing affordability. You have
+access to a dataset which which provides demographic and economic
+information at a number of different organizational levels across the
+country. The assignment will consist of parts where you will answer
+questions about visualizations that are presented to you, and other
+parts where you improve upon them to make them more informative or so
+that they tell a better story.
+
+## Background
+
+In recent years, many parts of the United States have experienced an
+increase in housing costs. The Harvard University Joint Center for
+Housing Studies published a report on the State of the Nation's Housing
+in 2026. Amongst the [10
+takeaways](https://www.jchs.harvard.edu/blog/ten-takeaways-2026-state-nations-housing)
+from that report include a major decline in *residual income* for
+renters earning under \$30,000 dollars per year, record high median
+homeownership costs, and an increase in price of the cheapest rental
+units. High housing prices have been implicated as a cause of
+homelessness and other major problems in large metro areas, according to
+a [report by the Pew
+Foundation](https://www.pew.org/en/research-and-analysis/articles/2023/08/22/how-housing-costs-drive-levels-of-homelessness).
+
+Many different policies have been proposed to address this issue,
+including permitting reform. Recent data suggests that increased
+permitting slows or reverses increases in housing prices, with rent
+declines in fast-growing sun-belt cities such as Austin being held up as
+exemplars of this policy, see for example [Austin's Surge of New Housing
+Construction Drives Down
+Rents](https://www.pew.org/en/research-and-analysis/articles/2026/03/18/austins-surge-of-new-housing-construction-drove-down-rents),
+which describes the issue in Austin primarily, and [New Housing Slows
+Rent Growth Most for Older, More Affordable
+Units](https://www.pew.org/en/research-and-analysis/articles/2025/07/31/new-housing-slows-rent-growth-most-for-older-more-affordable-units).
+However, this is still an area of active research where there is much
+debate about the causal factors of housing costs. If you want to learn
+more about the nuances here are some references:
+
+1.  E. Glaeser and J. Gyourko. [*The Economic Implications of Housing
+    Supply*](https://pubs.aeaweb.org/doi/pdfplus/10.1257/jep.32.1.3).
+    **JEP** (2018). 32:1
+2.  V. Been, I. Gould Ellen, and K. O'Reagan. [\_Supply Skepticism
+    Revisited](https://www.tandfonline.com/doi/full/10.1080/10511482.2024.2418044).
+    **Housing Policy Debate**. (2025). 35.1
+3.  A. Damiano. [Supply Skepticism or Supply
+    Realism?](https://www.tandfonline.com/doi/full/10.1080/10511482.2024.2418059).
+    **Housing Policy Debate**. (2025). 35.1
+
+## Problem 1: Bars and Dots
+
+Consider Figure 2 from *New Housing Slows Rent Growth Most for Older,
+More Affordable Units*:
+
+![](Figure2Rent.png){width=65%}
+
+(a) This figure allows you to make two types of comparisons: (1)
+    differences in rent changes across different building classes within
+    the same city and (2) differences in rent changes across different
+    cities. Which perceptual visualization tasks might you use when
+    making these comparisons using Figure 2?
+
+Comparing rent changes across building classes within the same city is
+best described as a position judgment along a common scale rather than
+a length judgment. Each bar in a cluster starts from the same zero
+baseline and shares the same quantitative scale, so reading a bar's
+value amounts to locating its endpoint along that shared axis, which
+Cleveland and McGill's hierarchy of elementary perceptual tasks ranks as
+the most accurate judgment on that hierarchy. Bar length is still the
+visual encoding being used, but because the baseline and scale are held
+constant across Class A, Class B, and Class C within a cluster, the
+comparison functions as a position judgment rather than the somewhat
+less accurate task that a length judgment represents when baselines are
+not aligned.
+
+Comparing rent changes across different cities relies on the same task,
+position along a common scale, since every bar in the figure still
+shares one zero baseline and one scale regardless of which cluster it
+sits in. What changes across cities is not the task category but its
+practical difficulty. Reading the Class A bar in Austin against the
+Class A bar in Houston, for example, still means locating each bar's
+endpoint on the same shared axis, but the two bars sit far apart and are
+separated by several other clusters, so the comparison loses the benefit
+of direct adjacency. Small differences in bar height become harder to
+detect at that distance, particularly since color is the only cue left
+to identify which bar belongs to which class once the bars are no
+longer next to each other.
+
+(b) The data is available to you in the file
+    [pew_fig2_rent_change_class.csv](https://raw.githubusercontent.com/georgehagstrom/DATA608Fall2026/main/website/assignments/stories/data/story_1/pew_fig2_class_rent_change.csv),
+    with
+    [pew_fig2_dict.qmd](https://raw.githubusercontent.com/georgehagstrom/DATA608Fall2026/main/website/assignments/stories/data/story_1/pew_fig2_dict.qmd)
+    describing the data source and variables. Visualize this data in two
+    different ways: (1) using a Cleveland dot plot and (2) splitting the
+    bar-plots onto multiple axes (see [UCRs dot-plot
+    page](https://uc-r.github.io/cleveland-dot-plots) or [Wilke chapter
+    6](https://clauswilke.com/dataviz/visualizing-amounts.html) ).
+    Compare these two images to the original Figure 2, what are the pros
+    and cons of each?
+
+### Cleveland dot plot
+
+```{r pew-fig2-load}
+#| message: false
+
+# same rent change data behind Figure 2, at the metro/building-class level
+pew <- read_csv("https://raw.githubusercontent.com/georgehagstrom/DATA608Fall2026/main/website/assignments/stories/data/story_1/pew_fig2_class_rent_change.csv")
+
+```
+
+```{r pew-fig2-dotplot}
+#| fig-width: 8
+#| fig-height: 4.2
+
+# reshaped to long form so every metro-class pair is its own row, then metros ordered by total rent change so the plot reads top to bottom like a ranked list
+pew_long <- pew |>
+  mutate(metro = fct_reorder(metro, total)) |>
+  pivot_longer(cols = c(class_a, class_b, class_c, total),
+               names_to = "class",
+               values_to = "rent_change") |>
+  mutate(class = recode(class,
+                         class_a = "Class A",
+                         class_b = "Class B",
+                         class_c = "Class C",
+                         total = "Total"))
+
+# dots let every comparison, within a metro or across metros, be read as position along the same x-axis instead of a length judgment
+ggplot(pew_long, aes(x = rent_change, y = metro, color = class)) +
+  geom_vline(xintercept = 0, color = "grey50", linewidth = 0.4) +
+  geom_point(size = 3) +
+  scale_x_continuous(labels = label_percent(scale = 1)) +
+  scale_color_manual(values = c("Class A" = "#3288BD", "Class B" = "#FDAE61",
+                                 "Class C" = "#66C2A5", "Total" = "#D53E4F")) +
+  labs(title = "Average rent change in 2023-24 by building class",
+       subtitle = "11 largest metros with at least 10% housing stock growth, 2017-23",
+       x = "Rent change (%)", y = NULL, color = "Building class") +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid.major.y = element_blank())
+
+```
+
+### Bar plot split onto multiple axes
+
+```{r pew-fig2-facet}
+#| fig-width: 8
+#| fig-height: 4.5
+
+# same long data as the dot plot, but drawn as bars split into one panel per building class so each panel only has to be compared against itself
+ggplot(pew_long, aes(x = rent_change, y = metro, fill = class)) +
+  geom_col(show.legend = FALSE) +
+  geom_vline(xintercept = 0, color = "grey30", linewidth = 0.4) +
+  facet_wrap(~ class, nrow = 1) +
+  scale_x_continuous(labels = label_percent(scale = 1)) +
+  scale_fill_manual(values = c("Class A" = "#3288BD", "Class B" = "#FDAE61",
+                                "Class C" = "#66C2A5", "Total" = "#D53E4F")) +
+  labs(title = "Average rent change in 2023-24 by building class",
+       subtitle = "Bars split into one panel per building class, metros held in the same order across panels",
+       x = "Rent change (%)", y = NULL) +
+  theme_minimal(base_size = 12) +
+  theme(panel.grid.major.y = element_blank(),
+        strip.text = element_text(face = "bold"))
+
+```
+
+### Comparison
+
+The original grouped bar chart keeps all four building-class bars for
+one city next to each other, so the within-city comparison from part (a)
+stays an easy, adjacent position judgment along a common scale, and the
+chart type is familiar to a general audience. Its weakness is the across-city comparison:
+reading the same class across 11 separated clusters means comparing
+non-adjacent bars, and with 44 bars plus a color legend packed into one
+plot, tracing a single class by color alone gets harder as the eye moves
+further from the legend.
+
+The Cleveland dot plot turns both comparisons into position judgments
+along one shared x-axis, the most accurate of the elementary perceptual
+tasks, so the across-city reading actually improves over the original
+figure. Ordering the metros by total rent change also turns the chart
+into a ranked list, letting a reader see immediately which metros fared
+worst. The tradeoff is that a color legend is still needed to tell the
+four classes apart, and with 44 points sharing one axis the plot can
+look crowded if a reader wants to isolate just one class.
+
+Splitting the bars onto multiple axes removes the legend entirely, since
+each panel is already labeled with its class, and it makes the
+across-city comparison the easiest to read of the three, since every bar
+in a panel shares one baseline and one scale. It comes at the cost of
+the comparison Figure 2 was originally built for: the four bars for a
+single city now sit in four separate panels, so comparing building
+classes within one city means scanning across panels and holding values
+in memory instead of reading adjacent bars.
+
+## Problem 2: Fixing a Bad Figure
+
+(a) *Analyze the problems with a bad figure*. Your predecessor on the
+    data team had been working on a presentation about permiting reform
+    and left you the following figure. There are a number of problems
+    with the figure, and it has a surprising conclusion given the recent
+    research. Take a close look at the figure and code and list all of
+    the ways that the figure is bad/ugly/wrong.
+
+```{r}
+#| message: false
+#| warning: false
+#| echo: true
+
+# long URLs broken across lines with paste0() so the display fits the page; the strings still evaluate to the exact same paths
+msa_url = paste0("https://raw.githubusercontent.com/georgehagstrom/",
+                  "DATA608Fall2026/main/website/assignments/stories/",
+                  "data/story_1/MSA_permits_demography.csv")
+zori_url = paste0("https://raw.githubusercontent.com/georgehagstrom/",
+                   "DATA608Fall2026/main/website/assignments/stories/",
+                   "data/story_1/zori_lab1.csv")
+msa = read_csv(msa_url)
+zori = read_csv(zori_url)
+
+# Lets make a bad figure
+
+
+raw <- zori |>
+  mutate(year = year(date)) |>
+  group_by(cbsa,Region,year) |>
+  summarise(zori = mean(zori,na.rm=TRUE),.groups="drop")
+
+skyscraper_url = paste0("https://raw.githubusercontent.com/georgehagstrom/",
+                         "DATA608Fall2026/main/website/assignments/stories/",
+                         "data/story_1/skyscraper.png")
+
+p1 = msa |> filter(year == 2025,
+              population > 100000) |>
+  arrange(units_total) |> rename(RegionName = Region) |> left_join(raw,by=c('cbsa','year')) |> head(10) |>
+  ggplot(aes(RegionName,zori)) +
+  geom_col_pattern(pattern = "image",
+                   pattern_filename=skyscraper_url,
+                   pattern_type = 'tile') +
+  labs(title = "Low Permit Metros") +
+  coord_cartesian(ylim = c(750, 3500)) +
+  theme(axis.text.y = element_blank()) +
+  theme(axis.text.x = element_blank()) +
+  theme(text = element_text(family = "Lobster Two", size = 20),
+        plot.title = element_text(family = "Lobster Two", size = 30, colour = "#1A9850"),
+        panel.grid.major = element_line(colour = "#1A9850"),
+        panel.border = element_rect(colour = "#1A9850", fill = NA, linewidth = 1.5))
+
+
+p2 = msa |> filter(year == 2025,
+              population > 100000) |>
+  arrange(desc(units_total)) |> rename(RegionName = Region) |> left_join(raw,by=c('cbsa','year')) |> head(10) |>
+  ggplot(aes(RegionName,zori)) +
+  geom_col_pattern(pattern = "image",
+                   pattern_filename=skyscraper_url,
+                   pattern_type = 'tile') +
+  labs(title="High Permit Metros") +
+  coord_cartesian(ylim = c(750, 3500)) +
+  theme(axis.text.y = element_blank()) +
+  theme(axis.text.x = element_blank()) +
+  theme(text = element_text(family = "Roboto Condensed", size = 20),
+        plot.title = element_text(family = "Roboto Condensed", face="bold", size = 30, colour = "#A50026"),
+  panel.grid.major = element_line(colour = "#A50026"),
+  panel.border = element_rect(colour = "#A50026", fill = NA, linewidth = 1.5))
+
+
+```
+
+```{r}
+#| warning: false
+#| dev: "png"
+
+p1 + p2
+
+
+```
+
+::: {.callout-note appearance="simple" icon="false"}
+Figure compares the average rent in 2025 as measured by the Zillow
+Observed Rent Index of the metropolitan statistical areas with the
+lowest number of permitted units (left) and the highest number of
+permitted units (right) in 2025. The metros that permitted the highest
+number of units had the highest rents, suggesting that permitting fewer
+units is the best policy.
+:::
+
+### What is wrong with this figure
+
+1.  Permits were never adjusted for city size. Sorting on raw
+    `units_total` mostly separates big metros from small ones, not
+    high-permitting policy from low-permitting policy. A huge metro can
+    rank as "high permit" purely because it has more people and more
+    buildings overall, even if it permits little relative to its
+    population.
+
+2.  Rent levels, not rent change, were plotted. The chart compares
+    dollar rents in a single year (2025) rather than how rent moved over
+    time. Large, expensive metros like New York or San Francisco will
+    show high rents regardless of how many permits they issued, simply
+    because they were already expensive before any of this permitting
+    activity happened.
+
+3.  The comparison is cross-sectional and confounded. Big, desirable
+    metros tend to have both more raw construction (because they are
+    bigger and more in demand) and higher rents (because of that same
+    demand), which produces the observed pattern without permitting
+    causing anything. The chart cannot separate this from an actual
+    policy effect, and the callout still states a causal conclusion.
+
+4.  Only the two extremes were kept. Filtering to the top 10 and bottom
+    10 metros by a single year of permits throws away every metro in
+    between, so the figure cannot show whether the pattern holds across
+    the full range or is an artifact of a small, cherry-picked sample.
+
+5.  Both axes were hidden. `axis.text.x` and `axis.text.y` are blanked
+    on both panels, so the reader cannot tell which bar belongs to which
+    metro or read a single rent value off the chart. A chart that hides
+    its own labels cannot actually communicate anything.
+
+6.  The y-axis was truncated without disclosure.
+    `coord_cartesian(ylim = c(750, 3500))` cuts the bars off well above
+    zero, which exaggerates the visual difference between bars, and
+    because the axis text is hidden, a reader has no way to notice or
+    correct for it.
+
+7.  The bars are filled with a tiled photograph instead of a solid
+    color. The `geom_col_pattern` skyscraper image is decoration with no
+    data value, and it actively interferes with reading each bar's true
+    height, which is the entire point of a bar chart.
+
+8.  The two panels are styled inconsistently. One panel uses a green
+    border, green gridlines, and a decorative script font; the other
+    uses red, and a bold condensed font. Since the two panels are meant
+    to be compared directly, giving them different visual styles makes
+    that comparison harder and looks unprofessional.
+
+9.  The color choice pre-judges the answer. Green for "low permit" and
+    red for "high permit" tells the reader which side is good and which
+    is bad before they have looked at a single number, which is an
+    editorial framing rather than a neutral presentation of data.
+
+10. There is no shared ordering, scale label, or legend. The metros
+    within each panel are not sorted by any meaningful value, there is
+    no axis title indicating the numbers are dollars, and nothing ties
+    the color scheme to the ZORI measure being plotted.
+
+11. The conclusion in the callout contradicts the assignment's own
+    background reading. The Pew articles on Austin describe increased
+    permitting easing rent growth over time; this figure inverts that
+    relationship by comparing the wrong quantities (raw permit counts
+    and rent levels, both unadjusted for city size) in a single year,
+    which is why it reaches the opposite, and unsupported, conclusion.
+
+<!-- -->
+
+(b) *Create a data story about this data*. You have been given datasets
+    with information about rent, building permits, and demographics
+    (population and net-migration) in metropolitan statistical areas,
+    covering a period from 2015 to 2026 (rents) and 2021 to 2025
+    (permits and demographics). You should create several figures (2-3)
+    to explain whether or not building permits policy can help reduce
+    rents. Assume that your audience is the city government at a large
+    city in the United States (e.g. New York City). Your story must be
+    entirely told by your figures, though you may use text sparingly in
+    the title/subtitle and annotations to enhance your story. Provide a
+    one to two paragraph explanation of the choices you made for your
+    figure. Do not include exploratory figures/discussion.
+
+```{r story-permits-per-capita}
+# permitting intensity per metro, adjusted for population so big and small metros are comparable, unlike the predecessor's raw unit counts
+permits_summary <- msa |>
+  group_by(cbsa, Region, State) |>
+  summarise(total_permits = sum(units_total, na.rm = TRUE),
+            avg_population = mean(population, na.rm = TRUE),
+            .groups = "drop") |>
+  mutate(permits_per_1000 = 1000 * total_permits / avg_population,
+         city_label = paste0(str_extract(Region, "^[^,-]+"), ", ", State))
+
+# large metros only, so the story stays relevant to a big-city audience like New York
+large_metros <- msa |>
+  filter(year == 2025, population > 100000) |>
+  select(cbsa, population_2025 = population)
+
+```
+
+```{r story-rent-change}
+# annual average rent per metro, kept across every year instead of collapsing to a single one
+zori_annual <- zori |>
+  mutate(year = year(date)) |>
+  group_by(cbsa, Region, year) |>
+  summarise(zori = mean(zori, na.rm = TRUE), .groups = "drop")
+
+# rent change over the same 2021-2025 window the permit totals cover, not a single year's rent level
+rent_change <- zori_annual |>
+  filter(year %in% c(2021, 2025)) |>
+  pivot_wider(names_from = year, values_from = zori, names_prefix = "zori_") |>
+  filter(!is.na(zori_2021), !is.na(zori_2025)) |>
+  mutate(rent_change_pct = 100 * (zori_2025 - zori_2021) / zori_2021)
+
+```
+
+```{r story-fig1-data}
+nyc_cbsa <- 35620
+austin_cbsa <- 12420
+
+# one row per large metro: permitting intensity paired with its actual rent change, so the two are comparable across metros of any size
+fig1_data <- permits_summary |>
+  inner_join(large_metros, by = "cbsa") |>
+  inner_join(rent_change |> select(cbsa, rent_change_pct), by = "cbsa") |>
+  filter(!is.na(permits_per_1000), !is.na(rent_change_pct)) |>
+  mutate(highlight = case_when(
+    cbsa == nyc_cbsa ~ "New York metro",
+    cbsa == austin_cbsa ~ "Austin, TX",
+    TRUE ~ "Other large metro"
+  ),
+  # CBSA 35620 is the New York metro area, not New York City itself, so label it as a metro rather than a single city
+  city_label = if_else(cbsa == nyc_cbsa, "New York metro", city_label))
+
+```
+
+```{r story-fig1-plot}
+#| fig-width: 8
+#| fig-height: 4.3
+#| message: false
+#| warning: false
+
+# figure 1: does permitting intensity line up with slower rent growth across large metros?
+ggplot(fig1_data, aes(x = permits_per_1000, y = rent_change_pct)) +
+  geom_smooth(method = "lm", se = FALSE, color = "grey60", linewidth = 0.6, linetype = "dashed") +
+  geom_point(aes(color = highlight, size = highlight, alpha = highlight)) +
+  geom_text_repel(data = filter(fig1_data, highlight != "Other large metro"),
+                   aes(label = city_label), size = 3.5, fontface = "bold",
+                   nudge_y = 4, min.segment.length = 0) +
+  scale_color_manual(values = c("New York metro" = "#D53E4F", "Austin, TX" = "#3288BD",
+                                 "Other large metro" = "grey50")) +
+  scale_size_manual(values = c("New York metro" = 4, "Austin, TX" = 4, "Other large metro" = 2)) +
+  scale_alpha_manual(values = c("New York metro" = 1, "Austin, TX" = 1, "Other large metro" = 0.55)) +
+  scale_y_continuous(labels = label_percent(scale = 1)) +
+  guides(color = "none", size = "none", alpha = "none") +
+  labs(title = "Metros that permitted more housing per resident saw slower rent growth",
+       subtitle = "Large U.S. metros, 2021-2025",
+       x = "Housing units permitted per 1,000 residents (2021-2025 total)",
+       y = "Change in average rent (2021 to 2025)") +
+  theme_minimal(base_size = 12)
+
+```
+
+```{r story-fig2-groups}
+# split large metros into top and bottom permitting quartiles, to follow the two groups over time instead of a single snapshot year
+permit_groups <- fig1_data |>
+  mutate(permit_quartile = ntile(permits_per_1000, 4)) |>
+  filter(permit_quartile %in% c(1, 4)) |>
+  mutate(permit_group = if_else(permit_quartile == 4, "Top permitting quartile", "Bottom permitting quartile")) |>
+  select(cbsa, permit_group)
+
+```
+
+```{r story-fig2-index}
+# index every metro's rent to its own early-2021 level, so metros with very different starting rents can be averaged together fairly
+baseline_2021 <- zori |>
+  filter(date >= as.Date("2021-01-01"), date <= as.Date("2021-03-31")) |>
+  group_by(cbsa) |>
+  summarise(base_zori = mean(zori, na.rm = TRUE), .groups = "drop")
+
+zori_indexed <- zori |>
+  inner_join(baseline_2021, by = "cbsa") |>
+  mutate(rent_index = 100 * zori / base_zori) |>
+  # keep this inside 2021-2025, the same window the permit quartiles come from, so the trend doesn't run past the period defining the groups
+  filter(date >= as.Date("2021-01-01"), date <= as.Date("2025-12-31"))
+
+group_trend <- zori_indexed |>
+  inner_join(permit_groups, by = "cbsa") |>
+  group_by(permit_group, date) |>
+  summarise(rent_index = mean(rent_index, na.rm = TRUE), .groups = "drop")
+
+nyc_trend <- zori_indexed |>
+  filter(cbsa == nyc_cbsa) |>
+  mutate(permit_group = "New York metro") |>
+  select(permit_group, date, rent_index)
+
+fig2_data <- bind_rows(group_trend, nyc_trend)
+
+```
+
+```{r story-fig2-plot}
+#| fig-width: 8
+#| fig-height: 4.2
+
+# figure 2: does the gap between high- and low-permitting metros show up over time, not just in one year?
+ggplot(fig2_data, aes(x = date, y = rent_index, color = permit_group, linetype = permit_group)) +
+  geom_hline(yintercept = 100, color = "grey70", linewidth = 0.4) +
+  geom_line(linewidth = 1) +
+  scale_color_manual(values = c("Top permitting quartile" = "#3288BD",
+                                 "Bottom permitting quartile" = "#D53E4F",
+                                 "New York metro" = "black")) +
+  scale_linetype_manual(values = c("Top permitting quartile" = "solid",
+                                    "Bottom permitting quartile" = "solid",
+                                    "New York metro" = "dashed")) +
+  labs(title = "Rents grew fastest in the metros that permitted the least housing",
+       subtitle = "Average rent indexed to early 2021 = 100, by permitting quartile among large metros",
+       x = NULL, y = "Rent index (early 2021 = 100)", color = NULL, linetype = NULL) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "top")
+
+```
+
+```{r story-fig3-data}
+# restrict "peers" to metros of comparable scale (population above 1 million), unlike the >100k threshold used for the broader trend in Figures 1-2, so the comparison metros are genuinely large metros and not small metros that simply had a high permits-per-resident rate
+peer_metros <- fig1_data |>
+  filter(population_2025 > 1000000 | cbsa == nyc_cbsa)
+
+# New York metro plus the ten comparably-sized metros that permitted the most housing per resident, to show exactly how far New York lags its actual peers
+fig3_data <- peer_metros |>
+  filter(cbsa == nyc_cbsa) |>
+  bind_rows(peer_metros |> filter(cbsa != nyc_cbsa) |> slice_max(permits_per_1000, n = 10)) |>
+  distinct(cbsa, .keep_all = TRUE) |>
+  mutate(is_nyc = cbsa == nyc_cbsa)
+
+```
+
+```{r story-fig3-plot}
+#| fig-width: 8
+#| fig-height: 4.2
+
+# figure 3: where does New York itself stand next to the metros where permitting has been tied to rent relief?
+ggplot(fig3_data, aes(x = permits_per_1000, y = fct_reorder(city_label, permits_per_1000))) +
+  geom_segment(aes(xend = 0, yend = city_label), color = "grey70") +
+  geom_point(aes(color = is_nyc), size = 4) +
+  scale_color_manual(values = c(`TRUE` = "#D53E4F", `FALSE` = "#3288BD"), guide = "none") +
+  labs(title = "The New York metro permits far less housing than its true peers",
+       subtitle = "New York plus its ten highest-permitting peer metros, 2021-2025",
+       x = "Units permitted per 1,000 residents", y = NULL) +
+  theme_minimal(base_size = 12)
+
+```
+
+Each figure adjusts for city size before making any comparison, since
+the predecessor's figure compared raw permit counts and raw rent levels
+across metros of very different populations, which mostly measured size
+rather than policy. Permits are expressed per 1,000 residents in every
+figure, and rent is tracked as a percentage change or indexed to a
+common starting point, so a small metro and a metro the size of New York
+sit on the same scale. The first figure compares permitting intensity against
+rent growth across large metros all at once, labeling New York and
+Austin because Austin is the example most cited in the assigned
+readings and New York is the audience for this analysis. The second figure
+follows the same metros over the full 2021-2025 window instead of one
+year, showing that the gap between high- and low-permitting metros grew
+over time rather than reflecting a single year's noise.
+
+The third figure sets the general trend aside to answer the audience's
+own question directly: where New York currently stands next to the
+metros where permitting has coincided with slower rent growth. Its peer
+metros are restricted to those with population above 1 million, rather
+than reusing the broader 100,000-population threshold behind Figures 1
+and 2, so the comparison set holds only metros large enough to be
+plausible peers for New York, not simply whichever small metros happened
+to permit the most housing per resident. Placing this figure last moves
+the story from a general finding to a specific, actionable comparison
+for the city government reading it, without repeating any exploratory
+step already covered in the first two figures.
