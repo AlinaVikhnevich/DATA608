@@ -1,0 +1,1571 @@
+---
+title: "Story 3: What is causing the deaths on your roads?"
+author: "Alina Vikhnevich"
+format:
+  pdf:
+    fig-pos: "H"
+jupyter: python3
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+<!--
+Traffic accidents cause are a major cause of death in the United States, far exceeding those of peer countries (see [Why is the life expectancy in the US lower than in other rich countries?](https://ourworldindata.org/us-life-expectancy-low)) and accounting for part of the gap in life expectancy that we see in that data ([Fenelon et al. 2016](https://jamanetwork.com/journals/jama/fullarticle/2488300)). The burden
+of road mortality falls unequally on US states, where it is highest in rural states and the southeastern US and lowest in the Northeast. Furthermore, while traffic fatalities have been falling across the
+world over the past 40 years, the US has seen a steady increase in recent years. 
+
+To understand the causes and possible solutions to the traffic fatalaties, we untangle several complex, interrelated factors, including regulations in different states, the structure of the built environment,
+the capacity of emergency medical systems to respond to crashes, and even political priorities or socioeconomic factors. Your task in this data story is to make a visualization that investigates these 
+potential explanations, and to try to answer the question: "Why explains the differences in road deaths in different parts of the United States?".
+
+For this assignment I have provided several datasets, each of which you can choose to use as it suits your needs.
+
+1. The first dataset is a state level overview of factors impacting traffic mortality: including the [IIHS Fatality Facts 2024 Page](https://www.iihs.org/research-areas/fatality-statistics/detail/state-by-state )  [state_master_2024.csv](data/state_master_2024.csv)
+  - [IIHS Fatality Facts 2024 State Page](https://www.iihs.org/research-areas/fatality-statistics/detail/state-by-state)
+  - [IIHS Seat Belt and Child Seat Laws](https://www.iihs.org/research-areas/seat-belts/seat-belt-law-table)
+  - Summary stats from the Federal Accident Reporting System[FARS 2023 National CSV files](https://static.nhtsa.gov/nhtsa/downloads/FARS/2023/National/FARS2023NationalCSV.zip) and
+	[FARS 2024 National CSV files](https://static.nhtsa.gov/nhtsa/downloads/FARS/2024/National/FARS2024NationalCSV.zip). These are datasets containing information on every fatal accident in the US.
+2. The second dataset is a deeper state level view on the performance of EMS (Emergency Medical Services) during fatal traffic accidents. Notice that this isn't response to an average accident but response specifically to fatal accidents. I was unable to get better data than this. It is aggregated at the state level in [ems_response_by_state_2023_2024.csv](data/ems_response_by_state_2023_2024.csv).
+3. The third is the raw data from 2023 and 2024 FARS if you want to do a deeper dive: [fars_accidents_2023_2024.csv](https://github.com/georgehagstrom/DATA608Fall2026/raw/main/website/assignments/stories/data/fars_accidents_2023_2024.csv)
+
+A data dictionary for these files can be found at [data_dictionary_story_3.qmd](data/data_dictionary_story_3.qmd).
+
+Your overall task for this assignment is to:
+
+- Create a combination of maps and other visualizations, using the techniques discussed during weeks 5 and 6 as well as prior modules, to tell a story about the causes of disparities of traffic fatalaties. 
+
+If you want to read more about this issue, 'stateline', which is the state policy devision of the Pew foundation, has covered this topic extensively.
+
+- [As national death rate dips, some states did better than others](https://stateline.org/2026/07/23/as-national-death-rate-dips-some-states-did-better-than-others/)
+- [Pedestrian deaths saw largest recorded drop in early 2025](https://stateline.org/2026/03/30/pedestrian-deaths-saw-largest-recorded-drop-in-early-2025/)
+- [Dark highways, fast cars, few sidewalks — and more pedestrian deaths](https://stateline.org/2024/08/30/dark-highways-fast-cars-few-sidewalks-and-more-pedestrian-deaths/)  
+- [Less driving but more deaths: Spike in traffic fatalities puzzles lawmakers](https://stateline.org/2023/11/10/less-driving-but-more-deaths-spike-in-traffic-fatalities-puzzles-lawmakers/)  
+
+**Notes:**
+
+1. Submit your visualizations as a quarto presentation or report, using either python or R to create the visualizations and submitting your qmd file to guarantee reproducibility.
+2. If you use color in your visuals you must use an accessible color palette.
+3. This assignment is due at the end of week six of the semester.
+-->
+
+## Introduction
+
+Traffic fatalities remain a serious public health concern in the United States, but their burden is not distributed equally across the country. What interests me most is why traveling on roads in one state may be considerably more dangerous than in another. Are these differences primarily related to how much people drive, or are they better explained by geographic conditions, traffic safety regulations, driver behavior, and access to emergency medical services?
+
+The central research question guiding this project is:
+
+**What factors may explain the geographic disparities in traffic mortality across the United States?**
+
+Before examining the data, I expected states with greater driving exposure and a larger proportion of fatalities occurring on rural roads to experience higher traffic mortality. I also considered whether stricter seat belt enforcement, higher seat belt usage, and shorter emergency response times might be associated with lower fatality rates. However, these factors are interconnected, and their individual relationships with mortality may not be as straightforward as initially expected.
+
+To investigate these questions, I used state-level traffic mortality data from 2024, emergency medical services (EMS) response data covering 2023 and 2024, and geographic boundary data from the U.S. Census Bureau (Hagstrom, 2026b, 2026c; U.S. Census Bureau, 2024). The analysis covers all 50 states and the District of Columbia.
+
+I began by comparing traffic fatalities relative to both population size and vehicle miles traveled. I then examined driving exposure, the geographic distribution of rural fatalities, seat belt regulations, observed driver behavior, and emergency response times. A combination of choropleth maps, scatterplots, grouped dot plots, small multiples, and paired comparisons helped explore these relationships from different perspectives.
+
+The objective was not simply to identify which states have the highest traffic fatality rates, but to investigate what might explain these differences, distinguish meaningful patterns from uncertain relationships, and identify areas that may deserve greater attention in road safety planning and public policy.
+
+## Data Preparation
+
+The analysis was based on three complementary data sources:
+
+- **State Mortality Dataset (2024):** Contains population estimates, vehicle miles traveled, traffic fatalities, seat belt regulations, driver behavior indicators, and other traffic safety characteristics (Hagstrom, 2026c; Insurance Institute for Highway Safety [IIHS], n.d.-a; National Highway Traffic Safety Administration [NHTSA], n.d.).
+- **EMS Response Dataset (2023–2024):** Contains emergency medical response times for fatal traffic crashes, including separate measurements for rural and urban areas and reporting coverage (Hagstrom, 2026b).
+- **U.S. Census Bureau Cartographic Boundary Files (2024):** Provides the geographic boundaries required to visualize state-level mortality patterns (U.S. Census Bureau, 2024).
+
+Both statistical datasets use the state as the unit of analysis and include all 50 states and the District of Columbia. I used Pandas and NumPy for data manipulation, GeoPandas for spatial analysis, and Matplotlib and Seaborn for visualization.
+
+Before investigating relationships between variables, it was important to establish that the datasets were complete enough for comparison and that differences between states were measured consistently.
+
+<!-- ### Load Libraries -->
+
+```{python}
+#| label: load-libraries
+#| include: false
+
+# Load libraries for data manipulation
+import pandas as pd
+import numpy as np
+from pathlib import Path
+
+# Load libraries for geospatial analysis
+import geopandas as gpd
+
+# Load libraries for data visualization
+import matplotlib.pyplot as plt
+import matplotlib.ticker as mticker
+import seaborn as sns
+```
+
+<!-- ### Import Data -->
+
+```{python}
+#| label: import-data
+#| include: false
+
+# Define the dataset URLs
+state_url = "https://georgehagstrom.github.io/DATA608Fall2026/assignments/stories/data/state_master_2024.csv"
+
+ems_url = "https://georgehagstrom.github.io/DATA608Fall2026/assignments/stories/data/ems_response_by_state_2023_2024.csv"
+
+# Import the state-level mortality and EMS datasets
+state_data = pd.read_csv(state_url)
+ems_data = pd.read_csv(ems_url)
+```
+
+<!-- ### Inspect Data -->
+
+```{python}
+#| label: inspect-data
+#| include: false
+
+# Define the datasets for inspection
+datasets = {
+    "State Mortality Data": state_data,
+    "EMS Response Data": ems_data
+}
+
+# Inspect the structure and quality of each dataset
+for name, df in datasets.items():
+    print(f"\n{name}")
+    print(f"Dimensions: {df.shape}")
+
+    # Preview the first five rows
+    print("\nFirst five rows:")
+    print(df.head().to_string())
+
+    # Check column names and data types
+    print("\nColumn names and data types:")
+    print(df.dtypes)
+
+    # Check for missing values
+    print("\nMissing values:")
+    print(df.isna().sum())
+
+    # Check for duplicate rows and states
+    print(f"\nDuplicate rows: {df.duplicated().sum()}")
+    print(f"Duplicate states: {df['state'].duplicated().sum()}")
+
+    # Review numerical variables
+    print("\nDescriptive statistics:")
+    print(df.describe().round(2).to_string())
+```
+
+### Clean Data
+
+```{python}
+#| label: clean-data
+#| include: false
+
+# Create copies to preserve the original datasets
+state_clean = state_data.copy()
+ems_clean = ems_data.copy()
+
+# Standardize state names
+state_clean["state"] = state_clean["state"].str.strip()
+ems_clean["state"] = ems_clean["state"].str.strip()
+
+# Standardize seat belt law categories
+state_clean["belt_law"] = (
+    state_clean["belt_law"].str.strip().str.lower()
+)
+
+# Identify EMS response time columns
+state_ems_cols = [
+    "ems_mean_min",
+    "ems_rural_min",
+    "ems_urban_min"
+]
+
+ems_time_cols = [
+    "mean_response_min",
+    "median_response_min",
+    "mean_response_rural_min",
+    "mean_response_urban_min"
+]
+
+# Mark response times as missing where no EMS data was reported
+state_clean.loc[
+    state_clean["ems_pct_reported"] == 0,
+    state_ems_cols
+] = np.nan
+
+ems_clean.loc[
+    ems_clean["n_with_ems_times"] == 0,
+    ems_time_cols
+] = np.nan
+
+# Verify that both datasets contain the same states
+assert set(state_clean["state"]) == set(ems_clean["state"])
+
+# Review remaining missing values
+print("State dataset missing values:")
+print(state_clean.isna().sum())
+
+print("\nEMS dataset missing values:")
+print(ems_clean.isna().sum())
+
+# Review seat belt law categories
+print("\nSeat belt law categories:")
+print(state_clean["belt_law"].value_counts())
+
+# Verify dataset dimensions
+print("\nState dataset:", state_clean.shape)
+print("EMS dataset:", ems_clean.shape)
+```
+
+The initial inspection confirmed that both datasets contained 51 observations, with 18 variables in the state mortality dataset and 10 variables in the EMS dataset. Neither dataset contained duplicate records or duplicate state names.
+
+Missing values were concentrated exclusively in the EMS response time variables. Rather than replacing unavailable response times with estimated values, I preserved them as missing to avoid introducing artificial patterns into the analysis. State names and seat belt law categories were standardized to ensure consistency across subsequent comparisons.
+
+All 51 jurisdictions were retained during data cleaning. Missing EMS measurements were handled separately when analyzing emergency response performance.
+
+
+### Calculate Fatality Rates
+
+Comparing states using absolute fatality counts would be misleading because states differ substantially in population size and driving activity. To make these comparisons more meaningful, I calculated two standardized mortality measures:
+
+- **Population-based mortality:** Total traffic fatalities divided by the state population and multiplied by 100,000.
+- **Exposure-adjusted mortality:** Total traffic fatalities divided by vehicle miles traveled and expressed per 100 million vehicle miles.
+
+The first measure describes the burden of traffic fatalities relative to population size, while the second accounts for the amount of driving occurring within each state.
+
+Using both measures allows me to investigate whether geographic disparities remain after accounting for differences in driving exposure.
+
+```{python}
+#| label: calculate-rates
+#| include: false
+
+# Verify that denominators are positive
+assert (state_clean["population"] > 0).all()
+assert (state_clean["vmt_millions"] > 0).all()
+
+# Calculate deaths per 100,000 residents
+state_clean["deaths_per_100k"] = (
+    state_clean["deaths"] / state_clean["population"] * 100_000
+)
+
+# Calculate deaths per 100 million vehicle miles traveled
+state_clean["deaths_per_100m_vmt"] = (
+    state_clean["deaths"] / state_clean["vmt_millions"] * 100
+)
+
+# Review calculated fatality rates
+rate_cols = [
+    "deaths_per_100k",
+    "deaths_per_100m_vmt"
+]
+
+print("Calculated fatality rates:")
+print(state_clean[["state"] + rate_cols].round(2).to_string(index=False))
+
+# Review descriptive statistics
+print("\nFatality rate statistics:")
+print(state_clean[rate_cols].describe().round(2))
+
+# Check for missing or invalid rates
+assert np.isfinite(state_clean[rate_cols]).all().all()
+assert (state_clean[rate_cols] >= 0).all().all()
+```
+
+Both mortality measures were successfully calculated for all 51 jurisdictions. Population-based mortality ranged from 4.67 to 25.59 deaths per 100,000 residents, while exposure-adjusted mortality ranged from 0.59 to 1.81 deaths per 100 million vehicle miles traveled.
+
+These ranges establish substantial variation between states and provide the foundation for investigating the geographic distribution of traffic mortality.
+
+
+### Load Geospatial Data
+
+To examine the spatial distribution of traffic mortality, I obtained the 2024 cartographic boundary files from the U.S. Census Bureau and combined them with the prepared state-level mortality data.
+
+The geographic boundaries were matched to the statistical observations using state names. I used the NAD83 / Conus Albers equal-area projection (EPSG:5070) for the contiguous United States to reduce area distortion in the choropleth maps. Alaska and Hawaii were projected separately and displayed as geographic insets to maintain readability without excluding either state from the analysis.
+
+```{python}
+#| label: load-geospatial-data
+#| include: false
+
+# Define the source of US state boundaries
+geo_url = "https://www2.census.gov/geo/tiger/GENZ2024/shp/cb_2024_us_state_20m.zip"
+
+# Load state boundaries
+states_geo = gpd.read_file(geo_url)
+
+# Select and rename the required columns
+states_geo = states_geo[
+    ["NAME", "STUSPS", "geometry"]
+].rename(columns={
+    "NAME": "state",
+    "STUSPS": "state_abbr"
+})
+
+# Keep all 50 states and the District of Columbia
+states_geo = states_geo[
+    states_geo["state"].isin(state_clean["state"])
+].copy()
+
+# Define the projection for the contiguous US
+map_crs = "EPSG:5070"
+
+# Inspect the geographic dataset
+print("Geospatial dataset dimensions:", states_geo.shape)
+print("\nOriginal CRS:", states_geo.crs)
+print("\nGeometry types:")
+print(states_geo.geom_type.value_counts())
+
+# Check geographic coverage and geometry validity
+print("\nMissing geometries:", states_geo.geometry.isna().sum())
+print("Invalid geometries:", (~states_geo.geometry.is_valid).sum())
+
+print("\nUnmatched states:")
+print(set(state_clean["state"]) - set(states_geo["state"]))
+```
+
+<!-- ### Merge Geospatial Data -->
+
+```{python}
+#| label: merge-geospatial-data
+#| include: false
+
+# Merge geographic boundaries with state mortality data
+states_merged = states_geo.merge(
+    state_clean,
+    on="state",
+    how="left",
+    validate="one_to_one"
+)
+
+# Separate geographic regions for mapping
+states_contiguous = states_merged[
+    ~states_merged["state_abbr"].isin(["AK", "HI"])
+].to_crs(map_crs)
+
+# Project Alaska and Hawaii separately for map insets
+alaska_geo = states_merged[
+    states_merged["state_abbr"] == "AK"
+].to_crs("EPSG:3338")
+
+hawaii_geo = states_merged[
+    states_merged["state_abbr"] == "HI"
+].to_crs("EPSG:3759")
+
+# Review the merged dataset
+print("Merged dataset dimensions:", states_merged.shape)
+
+print("\nMissing fatality rates:")
+print(states_merged[rate_cols].isna().sum())
+
+print("\nGeographic coverage:")
+print("Contiguous US and DC:", len(states_contiguous))
+print("Alaska:", len(alaska_geo))
+print("Hawaii:", len(hawaii_geo))
+
+print("\nCoordinate reference systems:")
+print("Contiguous US:", states_contiguous.crs)
+print("Alaska:", alaska_geo.crs)
+print("Hawaii:", hawaii_geo.crs)
+```
+
+### Validate Data
+
+```{python}
+#| label: validate-data
+#| include: false
+
+# Verify that all states are included
+assert len(state_clean) == 51
+assert len(ems_clean) == 51
+assert len(states_merged) == 51
+
+# Check for duplicate states
+assert state_clean["state"].is_unique
+assert ems_clean["state"].is_unique
+assert states_merged["state"].is_unique
+
+# Verify geographic coverage
+assert set(state_clean["state"]) == set(states_merged["state"])
+assert len(states_contiguous) == 49
+assert len(alaska_geo) == 1
+assert len(hawaii_geo) == 1
+
+# Validate geographic boundaries
+assert states_merged.geometry.notna().all()
+assert states_merged.geometry.is_valid.all()
+assert not states_merged.geometry.is_empty.any()
+
+# Validate fatality rates
+assert np.isfinite(states_merged[rate_cols]).all().all()
+assert (states_merged[rate_cols] >= 0).all().all()
+
+# Validate percentage variables
+percentage_cols = [
+    "ped_pct",
+    "bac08_pct",
+    "observed_belt_use_pct",
+    "unrestrained_pct_of_occ_deaths",
+    "speeding_pct",
+    "rural_death_pct",
+    "ems_pct_reported"
+]
+
+assert state_clean[percentage_cols].ge(0).all().all()
+assert state_clean[percentage_cols].le(100).all().all()
+
+# Confirm validation results
+print("All data validation checks passed.")
+```
+The geographic merge successfully matched all 51 jurisdictions. No geographic boundaries were missing or invalid, and neither mortality measure contained missing values.
+
+The final validation also confirmed that state identifiers were unique, fatality rates were non-negative and finite, and the selected percentage-based variables remained within their expected range of 0% to 100%. All validation checks passed, confirming that the prepared datasets were suitable for the planned descriptive and geospatial analysis.
+
+
+### Configure Visualizations
+
+To maintain visual consistency and accessibility throughout the project, I used the Viridis sequential color palette for continuous numerical variables and colors from the Okabe-Ito palette for categorical comparisons. Both palettes were selected with color vision accessibility in mind.
+
+The visualizations also incorporate consistent typography, clearly labeled axes, simplified gridlines, annotations, and appropriate measurement scales. These design choices help direct attention toward meaningful patterns rather than unnecessary decorative elements.
+
+```{python}
+#| label: configure-visuals
+#| include: false
+
+# Set a consistent theme for all visualizations
+sns.set_theme(
+    style="whitegrid",
+    context="notebook",
+    font="DejaVu Sans"
+)
+
+# Define accessible color palettes
+map_palette = "viridis"
+
+categorical_palette = {
+    "blue": "#0072B2",
+    "orange": "#E69F00",
+    "green": "#009E73",
+    "vermillion": "#D55E00",
+    "purple": "#CC79A7",
+    "sky_blue": "#56B4E9"
+}
+
+# Define colors for seat belt law categories
+belt_law_palette = {
+    "primary": categorical_palette["blue"],
+    "secondary": categorical_palette["orange"],
+    "none (adults)": categorical_palette["purple"]
+}
+
+# Configure figure appearance
+plt.rcParams.update({
+    "figure.dpi": 150,
+    "savefig.dpi": 300,
+    "figure.facecolor": "white",
+    "axes.facecolor": "white",
+    "axes.titlesize": 13,
+    "axes.titleweight": "bold",
+    "axes.labelsize": 11,
+    "xtick.labelsize": 10,
+    "ytick.labelsize": 10,
+    "legend.fontsize": 10,
+    "axes.spines.top": False,
+    "axes.spines.right": False,
+    "grid.alpha": 0.2,
+    "grid.linewidth": 0.5
+})
+```
+
+## Geographic Disparities in Traffic Mortality
+
+Before investigating potential explanations for traffic mortality, I wanted to understand how its burden varies geographically. Choropleth maps were particularly suitable for this comparison because they reveal regional patterns that may be difficult to recognize in traditional tables or ranked charts.
+
+Comparing mortality relative to population size provides a useful starting point, but it does not account for differences in driving activity. A state may experience more fatalities per resident simply because more miles are traveled relative to its population. Comparing both mortality measures helps distinguish the population-level burden of traffic fatalities from the fatality rate associated with driving exposure.
+
+
+### Population-Based and Exposure-Adjusted Mortality
+
+I created two side-by-side choropleth maps to compare population-based and exposure-adjusted mortality across the United States. Both maps use the Viridis color palette, with darker purple representing lower fatality rates and brighter yellow representing higher rates.
+
+The consistent geographic layout allows readers to identify changes in regional patterns when moving from one mortality measure to another. Each map uses its own numerical color scale because the two measures represent different units.
+
+```{python}
+#| label: map-mortality-rates
+#| echo: false
+#| fig-width: 12
+#| fig-height: 6
+#| fig-align: center
+#| fig-cap: "Traffic fatality rates across the United States, 2024."
+
+# Define the mortality measures and map labels
+map_metrics = {
+    "deaths_per_100k": {
+        "title": "Population-Based Mortality",
+        "label": "Deaths per 100,000 residents"
+    },
+    "deaths_per_100m_vmt": {
+        "title": "Exposure-Adjusted Mortality",
+        "label": "Deaths per 100 million vehicle miles"
+    }
+}
+
+# Create the figure layout
+fig = plt.figure(figsize=(12, 6))
+grid = fig.add_gridspec(1, 2, wspace=0.12)
+
+# Create a map for each mortality measure
+for i, (metric, labels) in enumerate(map_metrics.items()):
+
+    # Set the color scale using all 51 observations
+    vmin = states_merged[metric].min()
+    vmax = states_merged[metric].max()
+
+    # Create space for the main map, insets, and colorbar
+    panel = grid[i].subgridspec(
+        3, 2,
+        height_ratios=[4, 1.4, 0.15],
+        hspace=0.25
+    )
+
+    ax_main = fig.add_subplot(panel[0, :])
+    ax_ak = fig.add_subplot(panel[1, 0])
+    ax_hi = fig.add_subplot(panel[1, 1])
+    ax_color = fig.add_subplot(panel[2, :])
+
+    # Plot the contiguous US, Alaska, and Hawaii
+    for geo, ax in [
+        (states_contiguous, ax_main),
+        (alaska_geo, ax_ak),
+        (hawaii_geo, ax_hi)
+    ]:
+        geo.plot(
+            column=metric,
+            cmap=map_palette,
+            vmin=vmin,
+            vmax=vmax,
+            edgecolor="white",
+            linewidth=0.6,
+            ax=ax
+        )
+
+        ax.set_axis_off()
+
+    # Label the main map and geographic insets
+    ax_main.set_title(labels["title"], pad=12)
+    ax_ak.set_title("Alaska", fontsize=10)
+    ax_hi.set_title("Hawaii", fontsize=10)
+
+    # Highlight DC so it remains visible
+    dc_geo = states_contiguous[
+        states_contiguous["state_abbr"] == "DC"
+    ].copy()
+
+    dc_geo.geometry = dc_geo.geometry.representative_point()
+
+    dc_geo.plot(
+        column=metric,
+        cmap=map_palette,
+        vmin=vmin,
+        vmax=vmax,
+        markersize=25,
+        edgecolor="black",
+        linewidth=0.5,
+        ax=ax_main
+    )
+
+    # Create a colorbar shared by the main map and insets
+    color_scale = plt.cm.ScalarMappable(
+        cmap=map_palette,
+        norm=plt.Normalize(vmin=vmin, vmax=vmax)
+    )
+
+    colorbar = fig.colorbar(
+        color_scale,
+        cax=ax_color,
+        orientation="horizontal"
+    )
+
+    colorbar.set_label(labels["label"])
+    colorbar.outline.set_visible(False)
+    colorbar.locator = mticker.MaxNLocator(nbins=5)
+    colorbar.update_ticks()
+
+# Add the figure title
+fig.suptitle(
+    "Geographic Disparities in US Traffic Fatalities",
+    fontsize=17,
+    fontweight="bold",
+    y=0.97
+)
+
+# Add the data source and map notes
+fig.text(
+    0.5, 0.025,
+    "Sources: IIHS Fatality Facts 2024; US Census Bureau, 2024. "
+    "Alaska and Hawaii insets are not to scale.",
+    ha="center",
+    fontsize=8,
+    color="#555555"
+)
+
+# Adjust spacing and display the figure
+fig.subplots_adjust(
+    top=0.87,
+    bottom=0.16,
+    left=0.05,
+    right=0.95
+)
+
+plt.show()
+```
+
+The population-based mortality map reveals a noticeable geographic pattern. Higher fatality rates are concentrated across several Southern and Mountain West states, while much of the Northeast experiences comparatively lower mortality.
+
+Mississippi stands out with 25.59 traffic deaths per 100,000 residents, compared with Rhode Island, which has the lowest rate at 4.67. This represents a nearly 5.5-fold difference in population-based traffic mortality.
+
+Accounting for vehicle miles traveled changes the geographic pattern considerably. Wyoming, for example, records a relatively high population-based mortality rate of 18.21 deaths per 100,000 residents, but its exposure-adjusted rate is only 1.10 deaths per 100 million vehicle miles. Arizona presents a different pattern, with an exposure-adjusted mortality rate of 1.74, placing it among the jurisdictions with the highest fatality rates per mile traveled.
+
+Mississippi remains the highest under both measures, recording 1.81 deaths per 100 million vehicle miles, compared with Massachusetts at 0.59. The persistence of this disparity after accounting for driving exposure suggests that differences in driving activity alone cannot fully explain geographic variations in traffic mortality.
+
+These observations raised an important question: how much of the geographic variation in population-based mortality is associated with driving exposure, and what other factors might explain the remaining disparities?
+
+
+## Driving Exposure and Rural Road Conditions
+
+The geographic comparison raised two important questions. Do certain states experience higher traffic mortality because more miles are traveled relative to their populations, and does the rural distribution of traffic fatalities help explain the differences that remain after accounting for driving exposure?
+
+To explore these questions, I examined annual vehicle miles traveled per capita and the percentage of traffic fatalities occurring on rural roads. These indicators provide different perspectives on the relationship between transportation patterns, geographic characteristics, and traffic mortality.
+
+
+### Driving Exposure and Traffic Mortality
+
+I first examined the relationship between annual vehicle miles traveled per capita and traffic deaths per 100,000 residents. A scatterplot was selected because it reveals the direction of the relationship, the distribution of observations, and potential exceptions to the general pattern.
+
+Each point represents a state or the District of Columbia. I also highlighted jurisdictions with the highest and lowest values for either variable to make particularly meaningful comparisons easier to identify.
+
+```{python}
+#| label: plot-driving-exposure
+#| echo: false
+#| fig-width: 10
+#| fig-height: 6
+#| fig-align: center
+#| fig-cap: "Vehicle miles traveled per capita and population-based traffic mortality, 2024."
+
+# Create a scatterplot
+fig, ax = plt.subplots(figsize=(10, 6))
+
+sns.scatterplot(
+    data=state_clean,
+    x="vmt_per_capita",
+    y="deaths_per_100k",
+    color=categorical_palette["blue"],
+    s=85,
+    alpha=0.8,
+    edgecolor="white",
+    linewidth=0.7,
+    ax=ax
+)
+
+# Identify states with extreme values
+highlight_states = state_clean.loc[
+    [
+        state_clean["deaths_per_100k"].idxmax(),
+        state_clean["deaths_per_100k"].idxmin(),
+        state_clean["vmt_per_capita"].idxmax(),
+        state_clean["vmt_per_capita"].idxmin()
+    ]
+].drop_duplicates(subset="state")
+
+# Label selected states
+for _, row in highlight_states.iterrows():
+
+    right_side = row["vmt_per_capita"] > state_clean["vmt_per_capita"].median()
+
+    ax.annotate(
+        row["state"],
+        (row["vmt_per_capita"], row["deaths_per_100k"]),
+        xytext=(-8 if right_side else 8, 8),
+        textcoords="offset points",
+        ha="right" if right_side else "left",
+        fontsize=9
+    )
+
+# Format the axes
+ax.xaxis.set_major_formatter(
+    mticker.StrMethodFormatter("{x:,.0f}")
+)
+
+ax.set_xlabel("Annual Vehicle Miles Traveled per Capita")
+ax.set_ylabel("Traffic Deaths per 100,000 Residents")
+
+ax.set_title(
+    "Driving Exposure and Traffic Mortality",
+    fontsize=16,
+    pad=20
+)
+
+# Adjust plot boundaries
+ax.margins(x=0.12, y=0.15)
+
+# Simplify the grid
+ax.grid(axis="x", visible=False)
+sns.despine(ax=ax)
+
+# Add the data source
+fig.text(
+    0.5, 0.02,
+    "Source: State Mortality Dataset, 2024. "
+    "Each point represents a state or DC.",
+    ha="center",
+    fontsize=9,
+    color="#555555"
+)
+
+# Adjust spacing and display the figure
+plt.tight_layout(rect=[0, 0.06, 1, 1])
+plt.show()
+```
+
+The scatterplot reveals a clear positive relationship between driving exposure and population-based traffic mortality. Jurisdictions with more vehicle miles traveled per capita generally experience more traffic deaths relative to their population.
+
+Wyoming records the highest annual driving exposure, at approximately 16,541 vehicle miles per capita, with a mortality rate of 18.21 deaths per 100,000 residents. The District of Columbia records the lowest driving exposure, at approximately 5,040 miles per capita, and a considerably lower mortality rate of 6.69.
+
+Mississippi is particularly interesting because it experiences substantially higher mortality than Wyoming despite having lower driving exposure. This suggests that driving distance alone is insufficient to explain the differences between these states.
+
+It is important to recognize that both variables share population as a denominator and are mathematically connected through exposure-adjusted mortality. Therefore, the observed positive relationship should not be interpreted as independent evidence of causation.
+
+The remaining variation between states motivated me to investigate whether the geographic distribution of fatalities could provide further insight.
+
+
+### Rural Road Conditions and Traffic Mortality
+
+Rural roads may present different safety challenges from urban roads, including higher travel speeds, longer distances between communities, and more limited access to emergency services.
+
+To investigate whether rural geography might help explain mortality disparities, I compared the percentage of traffic fatalities occurring on rural roads with deaths per 100 million vehicle miles traveled.
+
+Using exposure-adjusted mortality allowed me to examine this relationship while accounting for differences in total driving activity between states.
+
+```{python}
+#| label: plot-rural-mortality
+#| echo: false
+#| fig-width: 10
+#| fig-height: 6
+#| fig-align: center
+#| fig-cap: "Rural traffic fatality share and exposure-adjusted traffic mortality, 2024."
+
+# Create a scatterplot
+fig, ax = plt.subplots(figsize=(10, 6))
+
+sns.scatterplot(
+    data=state_clean,
+    x="rural_death_pct",
+    y="deaths_per_100m_vmt",
+    color=categorical_palette["green"],
+    s=85,
+    alpha=0.8,
+    edgecolor="white",
+    linewidth=0.7,
+    ax=ax
+)
+
+# Identify states with extreme values
+highlight_states = state_clean.loc[
+    [
+        state_clean["rural_death_pct"].idxmax(),
+        state_clean["rural_death_pct"].idxmin(),
+        state_clean["deaths_per_100m_vmt"].idxmax(),
+        state_clean["deaths_per_100m_vmt"].idxmin()
+    ]
+].drop_duplicates(subset="state")
+
+# Label selected states
+for _, row in highlight_states.iterrows():
+
+    right_side = (
+        row["rural_death_pct"]
+        > state_clean["rural_death_pct"].median()
+    )
+
+    ax.annotate(
+        row["state"],
+        (row["rural_death_pct"], row["deaths_per_100m_vmt"]),
+        xytext=(-8 if right_side else 8, 8),
+        textcoords="offset points",
+        ha="right" if right_side else "left",
+        fontsize=9
+    )
+
+# Format the axes
+ax.xaxis.set_major_formatter(
+    mticker.PercentFormatter(xmax=100, decimals=0)
+)
+
+ax.yaxis.set_major_formatter(
+    mticker.StrMethodFormatter("{x:.2f}")
+)
+
+ax.set_xlabel("Share of Traffic Fatalities on Rural Roads")
+ax.set_ylabel("Traffic Deaths per 100 Million Vehicle Miles")
+
+ax.set_title(
+    "Rural Road Fatalities and Traffic Mortality",
+    fontsize=16,
+    pad=20
+)
+
+# Adjust plot boundaries
+ax.margins(x=0.12, y=0.15)
+
+# Simplify the grid
+ax.grid(axis="x", visible=False)
+sns.despine(ax=ax)
+
+# Add the data source
+fig.text(
+    0.5, 0.02,
+    "Source: State Mortality Dataset, 2024. "
+    "Each point represents a state or DC.",
+    ha="center",
+    fontsize=9,
+    color="#555555"
+)
+
+# Adjust spacing and display the figure
+plt.tight_layout(rect=[0, 0.06, 1, 1])
+plt.show()
+```
+
+Unlike the previous scatterplot, the relationship between rural fatality share and exposure-adjusted mortality is less pronounced. States with similar percentages of rural fatalities experience considerably different mortality rates.
+
+North Dakota provides a particularly interesting example. Although 81% of its traffic fatalities occur on rural roads, its exposure-adjusted mortality rate is relatively low at 0.90 deaths per 100 million vehicle miles. Mississippi, despite having a lower rural fatality share, records the highest exposure-adjusted mortality rate at 1.81.
+
+The District of Columbia also challenges a simple rural-versus-urban explanation. Despite reporting no rural traffic fatalities, its exposure-adjusted mortality rate of 1.33 exceeds that of several states with predominantly rural fatalities.
+
+One important limitation is that the percentage of fatalities occurring on rural roads does not measure the percentage of driving occurring on those roads. Without separate rural and urban vehicle mileage data, it is not possible to determine the relative fatality risk of rural driving directly.
+
+These findings suggest that rural geography alone does not fully explain mortality disparities. This led me to examine whether differences in traffic safety regulations and driver behavior might provide further explanations.
+
+
+## Traffic Safety Policies and Driver Behavior
+
+Since driving exposure and rural geography could not fully explain the differences in traffic mortality, I turned my attention to factors that may be influenced by public policy and individual behavior.
+
+I was particularly interested in whether states with stricter seat belt regulations and higher observed seat belt usage experienced lower mortality rates. I also examined alcohol involvement and speeding to determine whether these behavioral indicators could provide further insight into geographic disparities.
+
+For these comparisons, I continued using deaths per 100 million vehicle miles traveled to account for differences in total driving exposure between states.
+
+
+### Seat Belt Laws and Traffic Mortality
+
+Seat belt enforcement laws were divided into three categories (IIHS, n.d.-b):
+
+- **Primary enforcement:** Police officers can stop a vehicle solely for a seat belt violation.
+- **Secondary enforcement:** A seat belt violation can be cited only when a vehicle is stopped for another reason.
+- **No adult requirement:** No mandatory seat belt requirement applies to adults.
+
+I selected a grouped dot plot rather than a bar chart because it preserves individual state observations, reveals variation within each category, and communicates differences in group sizes. Horizontal reference lines represent median mortality rates, allowing readers to compare the central tendency of each enforcement category without losing information about individual states.
+
+```{python}
+#| label: plot-seatbelt-laws
+#| echo: false
+#| fig-width: 10
+#| fig-height: 6
+#| fig-align: center
+#| fig-cap: "Exposure-adjusted traffic mortality by seat belt enforcement law, 2024."
+
+# Define the category order
+belt_order = [
+    "primary",
+    "secondary",
+    "none (adults)"
+]
+
+# Calculate the median fatality rate for each category
+belt_summary = state_clean.groupby("belt_law")[
+    "deaths_per_100m_vmt"
+].agg(["count", "median"]).reindex(belt_order)
+
+# Create a grouped dot plot
+fig, ax = plt.subplots(figsize=(10, 6))
+
+sns.swarmplot(
+    data=state_clean,
+    x="belt_law",
+    y="deaths_per_100m_vmt",
+    hue="belt_law",
+    order=belt_order,
+    palette=belt_law_palette,
+    legend=False,
+    size=7,
+    alpha=0.85,
+    ax=ax
+)
+
+# Add median reference lines for groups with multiple observations
+for i, category in enumerate(belt_order):
+
+    median = belt_summary.loc[category, "median"]
+    count = belt_summary.loc[category, "count"]
+
+    if count > 1:
+        ax.hlines(
+            median,
+            i - 0.25,
+            i + 0.25,
+            color="#333333",
+            linewidth=2.5,
+            zorder=5
+        )
+
+# Include observation counts in the category labels
+ax.set_xticks(range(len(belt_order)))
+
+ax.set_xticklabels([
+    f"Primary\n(n = {belt_summary.loc['primary', 'count']})",
+    f"Secondary\n(n = {belt_summary.loc['secondary', 'count']})",
+    f"No Adult Requirement\n(n = {belt_summary.loc['none (adults)', 'count']})"
+])
+
+# Format the axes
+ax.set_xlabel("Seat Belt Enforcement Law", labelpad=12)
+ax.set_ylabel("Traffic Deaths per 100 Million Vehicle Miles")
+
+ax.yaxis.set_major_formatter(
+    mticker.StrMethodFormatter("{x:.2f}")
+)
+
+ax.set_title(
+    "Seat Belt Laws and Traffic Mortality",
+    fontsize=16,
+    pad=20
+)
+
+# Simplify the grid and adjust plot boundaries
+ax.grid(axis="x", visible=False)
+ax.margins(y=0.15)
+sns.despine(ax=ax)
+
+# Add the data source and plot notes
+fig.text(
+    0.5, 0.02,
+    "Source: State Mortality Dataset, 2024.\n"
+    "Each dot represents a state or DC. "
+    "Horizontal lines indicate group medians.",
+    ha="center",
+    fontsize=9,
+    color="#555555"
+)
+
+# Review group statistics
+# print(belt_summary.round(2).to_string())
+
+# Adjust spacing and display the figure
+plt.tight_layout(rect=[0, 0.09, 1, 1])
+plt.show()
+```
+
+The results did not align with my initial expectation that states with primary enforcement would exhibit noticeably lower mortality rates. The 36 jurisdictions with primary enforcement recorded a median of 1.20 deaths per 100 million vehicle miles, while the 14 states with secondary enforcement recorded a slightly lower median of 1.18.
+
+The distributions overlap considerably, indicating substantial variation within both enforcement categories. The category without an adult seat belt requirement recorded a mortality rate of 0.96, but it contains only one observation, making meaningful group-level comparisons impossible.
+
+These findings do not imply that stricter seat belt laws are ineffective. State-level mortality reflects numerous interconnected factors, and the existence of a regulation does not necessarily reflect enforcement intensity or actual compliance.
+
+This distinction motivated me to examine observed seat belt usage and other behavioral indicators more directly.
+
+
+### Driver Behavior and Traffic Mortality
+
+To investigate behavioral factors, I selected three indicators (Hagstrom, 2026a):
+
+- **Observed seat belt use:** The percentage of front-seat occupants observed wearing seat belts during daytime roadside surveys.
+- **Alcohol involvement:** The estimated percentage of fatally injured passenger-vehicle drivers with a blood alcohol concentration of at least 0.08%.
+- **Speeding:** The percentage of traffic fatalities in which speeding was identified as a contributing factor.
+
+I used small multiples consisting of three scatterplots with a shared vertical scale. Each panel examines a different behavioral indicator against the same exposure-adjusted mortality measure. Maintaining a consistent vertical scale makes it easier to compare the patterns and dispersion across all three indicators.
+
+```{python}
+#| label: plot-driver-behavior
+#| echo: false
+#| fig-width: 12
+#| fig-height: 5
+#| fig-align: center
+#| fig-cap: "Driver behavior indicators and exposure-adjusted traffic mortality, 2024."
+
+# Define driver behavior indicators
+behavior_metrics = [
+    {
+        "column": "observed_belt_use_pct",
+        "title": "Seat Belt Use",
+        "label": "Observed Seat Belt Use",
+        "color": categorical_palette["blue"]
+    },
+    {
+        "column": "bac08_pct",
+        "title": "Alcohol Involvement",
+        "label": "Fatally Injured Drivers\nwith BAC ≥ 0.08",
+        "color": categorical_palette["vermillion"]
+    },
+    {
+        "column": "speeding_pct",
+        "title": "Speeding",
+        "label": "Speeding-Related\nTraffic Fatalities",
+        "color": categorical_palette["purple"]
+    }
+]
+
+# Create small multiples with a shared mortality axis
+fig, axes = plt.subplots(
+    1, 3,
+    figsize=(12, 5),
+    sharey=True
+)
+
+# Plot each driver behavior indicator
+for ax, metric in zip(axes, behavior_metrics):
+
+    sns.scatterplot(
+        data=state_clean,
+        x=metric["column"],
+        y="deaths_per_100m_vmt",
+        color=metric["color"],
+        s=55,
+        alpha=0.8,
+        edgecolor="white",
+        linewidth=0.6,
+        ax=ax
+    )
+
+    # Format titles and axis labels
+    ax.set_title(metric["title"], pad=12)
+    ax.set_xlabel(metric["label"], labelpad=10)
+    ax.set_ylabel("")
+
+    ax.xaxis.set_major_formatter(
+        mticker.PercentFormatter(xmax=100, decimals=0)
+    )
+
+    ax.yaxis.set_major_formatter(
+        mticker.StrMethodFormatter("{x:.2f}")
+    )
+
+    # Adjust plot boundaries and simplify the grid
+    ax.margins(x=0.12, y=0.15)
+    ax.grid(axis="x", visible=False)
+    sns.despine(ax=ax)
+
+# Add a shared mortality axis label
+axes[0].set_ylabel(
+    "Traffic Deaths per 100 Million Vehicle Miles"
+)
+
+# Add the figure title
+fig.suptitle(
+    "Driver Behavior and Traffic Mortality",
+    fontsize=17,
+    fontweight="bold",
+    y=0.97
+)
+
+# Add the data source and measurement notes
+fig.text(
+    0.5, 0.025,
+    "Source: State Mortality Dataset, 2024. "
+    "Each point represents a state or DC.\n"
+    "Alcohol and speeding indicators describe fatality-related "
+    "characteristics, not prevalence among all drivers.",
+    ha="center",
+    fontsize=8,
+    color="#555555"
+)
+
+# Adjust spacing and display the figure
+plt.tight_layout(rect=[0, 0.12, 1, 0.90])
+plt.show()
+```
+
+None of the three scatterplots reveals a strong, visually apparent relationship with exposure-adjusted traffic mortality.
+
+Observed seat belt usage ranges from 73% to 98%, yet states with similar usage rates experience substantially different mortality outcomes. Even among states with relatively high seat belt compliance, fatality rates vary considerably.
+
+Alcohol involvement and speeding display similarly dispersed patterns. States with higher percentages of alcohol-related driver fatalities or speeding-related traffic deaths do not consistently experience higher exposure-adjusted mortality.
+
+An important distinction is that the alcohol and speeding indicators describe characteristics of fatal crashes or fatally injured drivers rather than the prevalence of these behaviors among the entire driving population. Consequently, these percentages cannot directly measure how frequently drivers engage in risky behavior or estimate the individual risk associated with those behaviors.
+
+While these results do not diminish the importance of seat belt use, impaired driving prevention, or speed management, they demonstrate the limitations of using aggregated behavioral indicators to explain geographic mortality disparities.
+
+After examining factors associated with driving behavior and crash prevention, I shifted my attention to what happens after a crash occurs, particularly whether differences in emergency medical response might contribute to mortality disparities.
+
+
+## Emergency Medical Services and Traffic Mortality
+
+Traffic mortality is influenced not only by the circumstances leading to a crash but also by the availability and effectiveness of emergency medical services after it occurs. Even when crashes are similar in severity, differences in access to medical assistance may affect survival outcomes.
+
+I was particularly interested in whether rural areas experience longer emergency response times and whether states with longer response times also experience higher traffic mortality.
+
+To investigate these questions, I used EMS response data from fatal traffic crashes recorded in 2023 and 2024. Unlike the previous indicators, these measurements describe events occurring after a crash, providing another perspective on potential explanations for geographic mortality disparities.
+
+
+### Prepare EMS Data
+
+I combined the EMS dataset with the previously calculated 2024 state-level mortality rates. To examine geographic differences in emergency response, I calculated the difference between mean rural and urban response times for each state.
+
+Before interpreting these measurements, I also examined reporting coverage, defined as the percentage of fatal crashes with usable EMS response time records. This step was particularly important because a state's average response time may not accurately represent its emergency medical services when only a small proportion of crashes have recorded response times.
+
+```{python}
+#| label: prepare-ems-data
+#| include: false
+
+# Merge EMS data with the calculated 2024 fatality rates
+ems_analysis = ems_clean.merge(
+    state_clean[["state"] + rate_cols],
+    on="state",
+    how="left",
+    validate="one_to_one"
+)
+
+# Calculate the rural and urban response time difference
+ems_analysis["response_gap_min"] = (
+    ems_analysis["mean_response_rural_min"]
+    - ems_analysis["mean_response_urban_min"]
+)
+
+# Calculate the percentage of fatal crashes without reported EMS times
+ems_analysis["pct_missing_ems_times"] = (
+    100 - ems_analysis["pct_with_ems_times"]
+)
+
+# Calculate national EMS reporting coverage
+national_ems_coverage = (
+    ems_analysis["n_with_ems_times"].sum()
+    / ems_analysis["fatal_crashes"].sum()
+    * 100
+)
+
+# Select observations with both rural and urban response times
+ems_comparison = ems_analysis.dropna(
+    subset=[
+        "mean_response_rural_min",
+        "mean_response_urban_min"
+    ]
+).copy()
+
+# Sort states by the response time difference
+ems_comparison = ems_comparison.sort_values(
+    "response_gap_min",
+    ascending=False
+)
+
+# Select observations with available mean response times
+ems_association = ems_analysis.dropna(
+    subset=["mean_response_min", "deaths_per_100m_vmt"]
+).copy()
+
+# Review EMS reporting coverage
+print("National EMS reporting coverage:")
+print(f"{national_ems_coverage:.2f}%")
+
+print("\nState-level reporting coverage:")
+print(ems_analysis["pct_with_ems_times"].describe().round(2))
+
+# Identify states with the lowest reporting coverage
+print("\nLowest EMS reporting coverage:")
+print(
+    ems_analysis[
+        ["state", "pct_with_ems_times", "n_with_ems_times"]
+    ].nsmallest(5, "pct_with_ems_times").to_string(index=False)
+)
+
+# Review rural and urban response time differences
+print("\nResponse time differences:")
+print(
+    ems_comparison[
+        [
+            "state",
+            "mean_response_rural_min",
+            "mean_response_urban_min",
+            "response_gap_min",
+            "pct_with_ems_times"
+        ]
+    ].round(2).to_string(index=False)
+)
+
+# Review response time statistics
+print("\nResponse gap statistics:")
+print(ems_comparison["response_gap_min"].describe().round(2))
+
+# Verify observation counts
+print("\nTotal jurisdictions:", len(ems_analysis))
+print("Rural and urban comparison:", len(ems_comparison))
+print("EMS mortality association:", len(ems_association))
+```
+The data preparation revealed considerable differences in EMS reporting coverage. Nationally, only 42.83% of fatal crashes contained usable response time records. State-level reporting coverage ranged from 0% in South Carolina to 99.3% in Massachusetts.
+
+New Mexico and Virginia each had only one recorded response time, while California reported usable measurements for just 2.8% of its fatal crashes. These differences raise concerns about how representative the reported averages are.
+
+Of the 51 jurisdictions, 47 had both rural and urban response time measurements, while 50 had an available mean response time. I retained all available observations for the respective comparisons and incorporated reporting coverage into the visualizations so that readers could recognize these limitations.
+
+
+### Rural and Urban EMS Response Times
+
+To compare rural and urban emergency response times, I created a dumbbell plot. Each horizontal line connects the mean urban and rural response times within the same state, making both the direction and magnitude of the difference immediately visible.
+
+The states were ranked by their response time gaps and divided into two panels with identical horizontal scales. Reporting coverage percentages were included beside each state abbreviation to provide context for interpreting the reliability of the measurements.
+
+```{python}
+#| label: plot-ems-response
+#| echo: false
+#| fig-width: 12
+#| fig-height: 9
+#| fig-align: center
+#| fig-cap: "Comparison of mean rural and urban EMS response times in fatal crashes, 2023–2024."
+
+# Add state abbreviations for compact labels
+ems_plot = ems_comparison.merge(
+    states_geo[["state", "state_abbr"]],
+    on="state",
+    how="left",
+    validate="one_to_one"
+)
+
+# Split observations into two panels
+split_idx = (len(ems_plot) + 1) // 2
+
+ems_panels = [
+    ems_plot.iloc[:split_idx],
+    ems_plot.iloc[split_idx:]
+]
+
+# Create a two-panel dumbbell plot
+fig, axes = plt.subplots(
+    1, 2,
+    figsize=(12, 9),
+    sharex=True
+)
+
+# Define colors for rural and urban response times
+urban_color = categorical_palette["blue"]
+rural_color = categorical_palette["orange"]
+
+# Define a common horizontal scale
+max_response = np.ceil(
+    ems_plot[
+        [
+            "mean_response_rural_min",
+            "mean_response_urban_min"
+        ]
+    ].max().max() / 5
+) * 5
+
+# Plot the response time comparisons
+for ax, panel in zip(axes, ems_panels):
+
+    y_positions = np.arange(len(panel))
+
+    # Connect rural and urban response times
+    ax.hlines(
+        y=y_positions,
+        xmin=panel["mean_response_urban_min"],
+        xmax=panel["mean_response_rural_min"],
+        color="#B5B5B5",
+        linewidth=1.8,
+        zorder=1
+    )
+
+    # Plot urban response times
+    ax.scatter(
+        panel["mean_response_urban_min"],
+        y_positions,
+        color=urban_color,
+        s=55,
+        edgecolor="white",
+        linewidth=0.5,
+        label="Urban response",
+        zorder=3
+    )
+
+    # Plot rural response times
+    ax.scatter(
+        panel["mean_response_rural_min"],
+        y_positions,
+        color=rural_color,
+        s=55,
+        edgecolor="white",
+        linewidth=0.5,
+        label="Rural response",
+        zorder=3
+    )
+
+    # Include EMS reporting coverage in state labels
+    state_labels = [
+        f"{row.state_abbr} ({row.pct_with_ems_times:.1f}%)"
+        for row in panel.itertuples()
+    ]
+
+    ax.set_yticks(y_positions)
+    ax.set_yticklabels(state_labels, fontsize=10)
+    ax.invert_yaxis()
+
+    # Format the horizontal axis
+    ax.set_xlim(0, max_response)
+    ax.xaxis.set_major_locator(mticker.MultipleLocator(5))
+    ax.set_xlabel("Mean EMS Response Time (Minutes)")
+
+    # Simplify the grid
+    ax.grid(axis="y", visible=False)
+    ax.grid(axis="x", alpha=0.2)
+    sns.despine(ax=ax, left=True)
+
+# Add panel titles
+axes[0].set_title("Largest Response Time Gaps", pad=15)
+axes[1].set_title("Remaining Response Time Gaps", pad=15)
+
+# Add the figure title
+fig.suptitle(
+    "Rural and Urban EMS Response Times",
+    fontsize=17,
+    fontweight="bold",
+    y=0.98
+)
+
+# Add a shared legend
+handles, labels = axes[0].get_legend_handles_labels()
+
+fig.legend(
+    handles,
+    labels,
+    loc="upper center",
+    bbox_to_anchor=(0.5, 0.94),
+    ncol=2,
+    frameon=False
+)
+
+# Add data source and reporting coverage notes
+fig.text(
+    0.5, 0.025,
+    "Source: FARS EMS Response Dataset, 2023–2024.\n"
+    "Percentages beside state abbreviations indicate EMS reporting coverage "
+    "among fatal crashes.\n"
+    f"National reporting coverage: {national_ems_coverage:.2f}%. "
+    f"Jurisdictions with both response measures: {len(ems_comparison)}.",
+    ha="center",
+    fontsize=9,
+    color="#555555"
+)
+
+# Adjust spacing and display the figure
+plt.tight_layout(rect=[0, 0.10, 1, 0.88])
+plt.show()
+```
+
+The visualization reveals a remarkably consistent pattern: all 47 states with comparable measurements recorded longer mean response times in rural areas than in urban areas.
+
+The median difference was 4.94 minutes, while the average difference across these states was 5.83 minutes. Alaska experienced the largest recorded gap, with a mean rural response time of 21.62 minutes compared with 5.83 minutes in urban areas. Wyoming followed with a difference of 13.56 minutes.
+
+California also recorded a substantial difference of 11.14 minutes. However, its reporting coverage of only 2.8% makes this comparison considerably less representative than Wyoming's, where coverage reached 78%.
+
+Mississippi presents another interesting observation. Despite having the highest traffic mortality rate under both previously examined measures, it recorded the smallest rural and urban response time difference, at only 0.49 minutes.
+
+The consistency of longer rural response times aligns with my initial expectations and identifies a potential geographic disadvantage in access to emergency assistance. However, these differences alone do not establish that longer response times contribute to higher mortality rates. To investigate that possibility, I compared mean EMS response times directly with exposure-adjusted traffic mortality.
+
+
+### EMS Response Times and Traffic Mortality
+
+For the final visualization, I examined the relationship between mean EMS response times and traffic deaths per 100 million vehicle miles traveled.
+
+Unlike the previous scatterplots, this visualization incorporates an additional variable through color. The Viridis palette represents EMS reporting coverage, allowing readers to distinguish observations with relatively complete reporting from those based on limited records. Cross markers identify states with only one recorded response time.
+
+I also calculated the Pearson correlation coefficient to quantify the direction and strength of the linear relationship between emergency response times and exposure-adjusted mortality.
+
+```{python}
+#| label: plot-ems-association
+#| echo: false
+#| fig-width: 10
+#| fig-height: 6
+#| fig-align: center
+#| fig-cap: "Mean EMS response times in fatal crashes (2023–2024) and exposure-adjusted traffic mortality (2024)."
+
+# Create a scatterplot
+fig, ax = plt.subplots(figsize=(10, 6))
+
+# Represent EMS reporting coverage through color
+scatter = ax.scatter(
+    ems_association["mean_response_min"],
+    ems_association["deaths_per_100m_vmt"],
+    c=ems_association["pct_with_ems_times"],
+    cmap=map_palette,
+    vmin=0,
+    vmax=100,
+    s=85,
+    alpha=0.9,
+    edgecolor="#555555",
+    linewidth=0.5
+)
+
+# Add a colorbar for reporting coverage
+colorbar = fig.colorbar(
+    scatter,
+    ax=ax,
+    pad=0.03
+)
+
+colorbar.set_label("EMS Reporting Coverage")
+colorbar.set_ticks([0, 25, 50, 75, 100])
+
+colorbar.ax.yaxis.set_major_formatter(
+    mticker.PercentFormatter(xmax=100, decimals=0)
+)
+
+colorbar.outline.set_visible(False)
+
+# Highlight states represented by only one EMS observation
+single_record = ems_association[
+    ems_association["n_with_ems_times"] == 1
+]
+
+ax.scatter(
+    single_record["mean_response_min"],
+    single_record["deaths_per_100m_vmt"],
+    marker="x",
+    color="#D55E00",
+    s=110,
+    linewidth=2,
+    label="Only one reported response time",
+    zorder=5
+)
+
+# Format the axes
+ax.xaxis.set_major_locator(
+    mticker.MultipleLocator(5)
+)
+
+ax.yaxis.set_major_formatter(
+    mticker.StrMethodFormatter("{x:.2f}")
+)
+
+ax.set_xlabel("Mean EMS Response Time (Minutes)")
+ax.set_ylabel("Traffic Deaths per 100 Million Vehicle Miles")
+
+ax.set_title(
+    "EMS Response Times and Traffic Mortality",
+    fontsize=16,
+    pad=20
+)
+
+# Adjust plot boundaries and simplify the grid
+ax.margins(x=0.12, y=0.15)
+ax.grid(axis="x", visible=False)
+sns.despine(ax=ax)
+
+ax.legend(
+    loc="upper right",
+    frameon=False,
+    fontsize=9
+)
+
+# Add data sources and measurement limitations
+fig.text(
+    0.5, 0.025,
+    "Sources: State Mortality Dataset, 2024; FARS EMS Response Dataset, 2023–2024.\n"
+    "EMS response times represent fatal crashes with recorded response times only.\n"
+    f"National EMS reporting coverage: {national_ems_coverage:.2f}%. "
+    f"Jurisdictions included: {len(ems_association)} of 51.",
+    ha="center",
+    fontsize=8,
+    color="#555555"
+)
+
+# Calculate descriptive correlations
+ems_correlation = ems_association[
+    ["mean_response_min", "deaths_per_100m_vmt"]
+].corr()
+
+# print("EMS response time and mortality correlation:")
+# print(ems_correlation.round(3))
+
+# Review states with only one recorded response time
+# print("\nStates with only one recorded response time:")
+# print(
+#     single_record[
+#         [
+#             "state",
+#             "mean_response_min",
+#             "deaths_per_100m_vmt",
+#             "pct_with_ems_times"
+#         ]
+#     ].round(2).to_string(index=False)
+# )
+
+# Adjust spacing and display the figure
+plt.tight_layout(rect=[0, 0.12, 1, 1])
+plt.show()
+```
+
+The results did not align with my initial expectation that states with longer emergency response times would experience noticeably higher traffic mortality.
+
+The scatterplot shows no clear linear pattern, which is supported by a Pearson correlation coefficient of 0.037. This value is close to zero, indicating virtually no linear association between the two variables across the 50 jurisdictions included in the comparison.
+
+Two observations require particular attention. New Mexico recorded a mean response time of zero minutes, while Virginia recorded 26 minutes. Both measurements were based on a single reported response time, representing only 0.1% reporting coverage in each state. Neither value can reasonably characterize statewide EMS performance.
+
+Another important limitation is that the dataset contains response times exclusively for fatal crashes. It does not include comparable measurements for crashes in which individuals survived. Consequently, the analysis cannot determine whether faster emergency response improves the probability of survival.
+
+Although the rural and urban comparison revealed consistent geographic differences in recorded response times, the available data do not establish a meaningful relationship between statewide EMS response times and traffic mortality.
+
+Improving rural emergency response remains a relevant area for road safety planning, but more complete data covering both fatal and nonfatal crashes would be necessary to evaluate its contribution to mortality disparities.
+
+
+## Limitations
+
+Although the analysis revealed several meaningful geographic patterns, certain limitations should be considered when interpreting the findings.
+
+**State-level aggregation.** The analysis relies on aggregated state-level data, which may conceal substantial differences between counties, cities, and individual communities. Relationships observed at the state level do not necessarily apply to individual drivers, a limitation known as the ecological fallacy. The geographic patterns may also change when examined at a different spatial scale, a phenomenon known as the modifiable areal unit problem (MAUP).
+
+**Measurement limitations.** While vehicle miles traveled provide a useful measure of driving exposure, the available data do not distinguish between rural and urban mileage. Similarly, alcohol involvement and speeding indicators describe characteristics of fatalities rather than the prevalence of risky behavior among all drivers. The mathematical relationship between driving exposure per capita and population-based mortality also limits the interpretation of their observed association.
+
+**EMS data quality and selection bias.** Only 42.83% of fatal crashes nationally contained usable EMS response time records, with considerable differences in reporting coverage between states. The dataset also excludes nonfatal crashes, preventing a direct comparison of emergency response times between individuals who survived and those who did not. The EMS measurements cover 2023 and 2024, while the mortality indicators represent 2024 alone.
+
+**Unmeasured factors.** Several potentially important characteristics were not directly examined, including road infrastructure, speed limits, traffic density, socioeconomic conditions, vehicle safety, crash severity, and access to trauma centers. These factors may influence both traffic mortality and the relationships observed in the visualizations.
+
+**Correlation and causation.** The analysis was exploratory and descriptive. Although the visualizations help identify patterns, differences, and potential relationships, they do not isolate the independent effects of individual factors or establish causal relationships.
+
+These limitations do not invalidate the observed patterns, but they define the boundaries of what can reasonably be concluded from the available data. The findings should be viewed as evidence supporting further investigation rather than definitive explanations of geographic disparities in traffic mortality.
+
+
+## Conclusion
+
+What explains the substantial differences in traffic mortality across the United States? The findings suggest that there is no single explanation. Instead, these disparities appear to reflect a combination of driving exposure, geographic conditions, and other interconnected factors.
+
+The geographic analysis confirmed my initial expectation that traffic mortality varies considerably across states, with particularly high rates in several Southern states. Driving exposure also showed a clear positive relationship with population-based mortality, although differences persisted after accounting for vehicle miles traveled.
+
+What I found particularly interesting was that several factors I initially expected to have stronger relationships with mortality did not demonstrate clear patterns. States with stricter seat belt enforcement did not necessarily experience lower fatality rates, and the behavioral indicators provided limited explanations for state-level disparities.
+
+The EMS analysis revealed one of the most consistent geographic patterns throughout the project. All 47 states with comparable measurements recorded longer emergency response times in rural areas. However, the near-zero correlation between mean EMS response times and exposure-adjusted mortality was unexpected. Given the limitations in reporting coverage and the exclusion of nonfatal crashes, this result should not be interpreted as evidence that emergency response times are unimportant.
+
+From a public policy perspective, the findings suggest that road safety strategies should consider the specific transportation patterns, geographic conditions, infrastructure, and emergency response challenges of individual states rather than rely on a uniform national solution.
+
+Further investigation using more detailed geographic data, rural and urban driving exposure, road infrastructure characteristics, and more comprehensive EMS records could help identify the factors responsible for the remaining disparities.
+
+Perhaps the most important takeaway is that identifying where traffic mortality is highest is considerably easier than determining why. By combining geographic and statistical visualizations, I was able to identify meaningful patterns, challenge initial expectations, and distinguish potential explanations from conclusions that the available evidence could not support.
+
+
+## References
+
+```{=latex}
+\begingroup
+\setlength{\parindent}{-0.5in}
+\setlength{\leftskip}{0.5in}
+\setlength{\parskip}{8pt}
+```
+
+Hagstrom, G. (2026a). *Data dictionaries for Data Story 3*. CUNY School of Professional Studies, DATA 608: Knowledge and Visual Analytics. <https://georgehagstrom.github.io/DATA608Fall2026/assignments/stories/data/data_dictionary_story_3.html>
+
+Hagstrom, G. (2026b). *EMS response by state, 2023–2024* [Data set]. CUNY School of Professional Studies. <https://georgehagstrom.github.io/DATA608Fall2026/assignments/stories/data/ems_response_by_state_2023_2024.csv>
+
+Hagstrom, G. (2026c). *State master 2024* [Data set]. CUNY School of Professional Studies. <https://georgehagstrom.github.io/DATA608Fall2026/assignments/stories/data/state_master_2024.csv>
+
+Insurance Institute for Highway Safety. (n.d.-a). *Fatality facts 2024: State by state*. <https://www.iihs.org/research-areas/fatality-statistics/detail/state-by-state>
+
+Insurance Institute for Highway Safety. (n.d.-b). *Seat belt and child seat laws*. <https://www.iihs.org/research-areas/seat-belts/seat-belt-law-table>
+
+National Highway Traffic Safety Administration. (n.d.). *Fatality Analysis Reporting System (FARS)*. U.S. Department of Transportation. <https://www.nhtsa.gov/crash-data-systems/fatality-analysis-reporting-system>
+
+U.S. Census Bureau. (2024). *Cartographic boundary files: United States state boundaries, 1:20,000,000* [Shapefile]. <https://www2.census.gov/geo/tiger/GENZ2024/shp/cb_2024_us_state_20m.zip>
+
+```{=latex}
+\endgroup
+```
