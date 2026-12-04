@@ -1,0 +1,175 @@
+---
+title: "Story 2: Federal Reserve Mandates Over Time"
+author: "Alina Vikhnevich"
+subtitle: "Inflation, employment, and policy timing, 1996–2026"
+date: "2026-12-03"
+format:
+  pdf:
+    documentclass: article
+    papersize: letter
+    geometry: margin=0.8in
+    fontsize: 10pt
+    colorlinks: true
+    keep-tex: true
+  html:
+    embed-resources: true
+    self-contained-math: true
+    toc: true
+jupyter: python3
+execute:
+  echo: false
+  daemon: false
+  warning: false
+  message: false
+fig-pos: H
+---
+
+```{python}
+#| label: setup
+#| include: false
+from analysis import run_analysis
+data, summary, followup = run_analysis()
+
+def markdown_table(headers, rows):
+    print('| ' + ' | '.join(headers) + ' |')
+    print('| ' + ' | '.join(['---'] * len(headers)) + ' |')
+    for row in rows:
+        print('| ' + ' | '.join(str(x) for x in row) + ' |')
+```
+
+
+## Question, definitions, and data
+
+How did the Federal Reserve's policy stance and dual-mandate outcomes change before, during, and after flexible average inflation targeting (FAIT)? This report compares observed outcomes; it does not estimate what would have happened under a different framework.
+
+The dual mandate is **maximum employment and price stability**. The assignment's “maximum unemployment” is a typo. The explicit inflation objective, announced in January 2012, is **2% PCE inflation over the longer run**, not 2% CPI inflation each month. Maximum employment has no fixed numerical unemployment target. [Federal Reserve, 2012 statement](https://www.federalreserve.gov/newsevents/pressreleases/monetary20120125c.htm)
+
+FAIT was adopted on August 27, 2020. Following persistent inflation undershoots, it contemplated inflation moderately above 2% for some time; it did not prescribe a fixed averaging window. On August 22, 2025, the Fed returned to flexible inflation targeting, removing the makeup strategy while retaining the 2% objective. [2020 framework](https://www.federalreserve.gov/monetarypolicy/guide-to-changes-in-statement-on-longer-run-goals-monetary-policy-strategy-2019-2020.htm); [2025 framework explanation](https://www.federalreserve.gov/newsevents/speech/powell20250822a.htm).
+
+Monthly observations cover **January 1996–September 2026**, using official series retrieved through FRED on December 3, 2026:
+
+| Measure | Series and source | Treatment |
+|---|---|---|
+| CPI-U, all items, U.S. city average | [CPIAUCSL](https://fred.stlouisfed.org/series/CPIAUCSL), BLS | Seasonally adjusted; calculate annual change |
+| Effective federal funds rate | [FEDFUNDS](https://fred.stlouisfed.org/series/FEDFUNDS), Federal Reserve Board | Monthly average of daily rates, percent |
+| Civilian unemployment rate | [UNRATE](https://fred.stlouisfed.org/series/UNRATE), BLS | Seasonally adjusted, percent |
+| PCE price index, all items | [PCEPI](https://fred.stlouisfed.org/series/PCEPI), BEA | Seasonally adjusted; supporting target comparison |
+
+: Official monthly series and their treatment. {#tbl-data}
+
+Inflation is calculated as $100(P_t/P_{t-12}-1)$, with 1995 index observations supplying the initial denominators. CPI remains the assignment's main inflation measure; PCE provides the appropriate comparison with the official target. FEDFUNDS measures the effective rate, not the announced target range or the full monetary policy stance.
+
+The monthly calendar is retained before calculating changes. October 2025 CPI and unemployment are missing, and missing October 2025 CPI also prevents October 2026 annual inflation calculation. September 2026 is therefore the latest common endpoint; missing values are not interpolated. [BLS CPI explanation](https://www.bls.gov/cpi/additional-resources/2025-federal-government-shutdown-impact-cpi-faq.htm); [BLS unemployment explanation](https://www.bls.gov/cps/methods/2025-federal-government-shutdown-impact-cps.htm).
+
+Framework comparisons exclude August 2020 and August 2025 as transition months, while time series retain them and mark exact policy dates. The pre-FAIT period is separated into 1996–2011 and January 2012–July 2020; January 2012 is grouped with the explicit-target period by calendar month. All data are the retrieved, potentially revised series, not a reconstruction of information available at each policy meeting.
+
+{{< pagebreak >}}
+
+## 1. The economic setting changed substantially
+
+![Inflation, unemployment, and the effective federal funds rate over time.](figures/figure1.png){#fig-overview width=100%}
+
+The financial crisis and the pandemic interrupt any simple relationship between interest rates, inflation, and employment. The April 2020 unemployment spike reached **`{python} f"{data.loc['2020-04-01','UNRATE']:.2f}"`%**, before FAIT was adopted. Classifying this spike as an outcome of FAIT would reverse the chronology.
+
+The late 2010s also illustrate why low unemployment did not automatically imply high inflation: in December 2019, unemployment was **`{python} f"{data.loc['2019-12-01','UNRATE']:.2f}"`%**, while PCE inflation was **`{python} f"{data.loc['2019-12-01','pce']:.2f}"`%**. The distinction between CPI and PCE matters: CPI inflation that month was **`{python} f"{data.loc['2019-12-01','cpi']:.2f}"`%**.
+
+During FAIT, inflation rose sharply and then declined. In June 2022, CPI inflation was **`{python} f"{data.loc['2022-06-01','cpi']:.2f}"`%** and PCE inflation was **`{python} f"{data.loc['2022-06-01','pce']:.2f}"`%**. By July 2025, these rates had fallen to **`{python} f"{data.loc['2025-07-01','cpi']:.2f}"`%** and **`{python} f"{data.loc['2025-07-01','pce']:.2f}"`%**, respectively, with unemployment at **`{python} f"{data.loc['2025-07-01','UNRATE']:.2f}"`%**. That is substantial disinflation, but not full return to the PCE objective.
+
+{{< pagebreak >}}
+
+## 2. A single Phillips curve does not describe all periods
+
+![Inflation and unemployment by framework, with the 2010s highlighted.](figures/figure2.png){#fig-association width=100%}
+
+The outlined 2010s observations show unemployment declining across a wide range while inflation generally stayed modest. FAIT observations instead include both very high inflation at low unemployment and the subsequent decline in inflation. These changing patterns make a single stable tradeoff implausible as a description of this sample. Monthly observations overlap in their 12-month inflation windows and are not independent experiments.
+
+The summary below describes unequal historical periods. It is not a ranking of causal policy effectiveness.
+
+```{python}
+#| output: asis
+headers = ['Framework', 'Paired months', 'Mean CPI (%)', 'Mean PCE (%)', 'Mean U (%)']
+rows = [[r.period, int(r.paired), f'{r.cpi_mean:.2f}', f'{r.pce_mean:.2f}', f'{r.unrate_mean:.2f}']
+        for r in summary.itertuples()]
+markdown_table(headers, rows)
+print('\n: Average observed outcomes by framework period. {#tbl-frameworks}')
+```
+
+*Table note:* Means are arithmetic averages of available monthly rates. U = unemployment. The post-FAIT period has 12 CPI/unemployment observations and 13 PCE observations; the other periods have complete data. These are not the Fed's official FAIT averaging windows.
+
+{{< pagebreak >}}
+
+## 3. Policy responds to conditions, and outcomes take time
+
+![Recent policy turning points and subsequent inflation and unemployment.](figures/figure3.png){#fig-timing width=100%}
+
+Inflation was already elevated before the March 2022 tightening. The [March 16 FOMC statement](https://www.federalreserve.gov/newsevents/pressreleases/monetary20220316a.htm) cited pandemic supply-and-demand imbalances, energy prices, and broader price pressures. Thus, a positive contemporaneous association between inflation and interest rates can reflect the Fed responding to inflation.
+
+The [September 18, 2024 statement](https://www.federalreserve.gov/newsevents/pressreleases/monetary20240918a.htm) explained easing in terms of progress on inflation and more balanced employment and inflation risks. Both events occurred within FAIT: a framework does not imply one interest-rate direction throughout its life. Vertical event lines identify the decision months; FEDFUNDS is a monthly average, so it does not jump by the exact announced amount.
+
+{{< pagebreak >}}
+
+## 4. What can be concluded about success?
+
+The following comparison uses the month **before** each decision as the baseline and observations 6 and 12 months after its decision month. All entries are **percentage-point changes**, not percent growth rates. These horizons illustrate timing; they do not estimate the length or size of a causal policy effect.
+
+```{python}
+#| output: asis
+headers = ['Event', 'Months later', 'CPI', 'PCE', 'Unemployment', 'Funds rate']
+rows = [[('Mar 2022 hike' if r.event.startswith('March') else 'Sep 2024 cut'), int(r.horizon),
+         f'{r.cpi_change:.2f}', f'{r.pce_change:.2f}', f'{r.u_change:.2f}', f'{r.ff_change:.2f}']
+        for r in followup.itertuples()]
+markdown_table(headers, rows)
+print('\n: Changes from the pre-decision baseline (percentage points). {#tbl-followup}')
+```
+
+*Baselines:* February 2022 and August 2024. Follow-up months: September 2022/March 2023 and March 2025/September 2025. The 12-month easing comparison crosses the August 2025 framework change and cannot be assigned entirely to FAIT.
+
+Six months after the March 2022 decision, annual CPI inflation was still **0.25 points above** its February baseline. At 12 months, it was **3.02 points below** that baseline, while unemployment was **0.40 points lower**. This sequence does not support a simple claim that rate increases must immediately reduce inflation or raise unemployment. Annual inflation also changes when older price increases leave the comparison window.
+
+After September 2024 easing, CPI and PCE inflation were slightly lower at six months but higher at 12 months than their August 2024 baselines. Unemployment was unchanged at six months and 0.20 points higher at 12 months. Multiple subsequent policy moves and economic shocks occurred during these windows.
+
+**Pre-FAIT explicit targeting:** PCE inflation averaged **1.35%** during January 2012–July 2020 and was below 2% in **91 of 103 months**. Unemployment reached 3.6% by December 2019, but the inflation record shows persistent undershooting. Low inflation and improved employment are favorable outcomes, yet an undershoot is not full achievement of a symmetric 2% objective. The pandemic then sharply disrupted employment before the framework changed.
+
+**FAIT:** PCE inflation averaged **3.85%** during the 59 full comparison months, while unemployment averaged **4.36%**. Employment recovered from the pandemic shock and inflation declined considerably after 2022, but the period also contained a large inflation overshoot. These outcomes support a mixed assessment, rather than a claim of complete dual-mandate success or proof that FAIT caused inflation. A sample mean above 2% alone cannot test a strategy without a prescribed averaging window.
+
+**Subsequent framework:** In September 2026, CPI inflation was **`{python} f"{data.loc['2026-09-01','cpi']:.2f}"`%**, PCE inflation was **`{python} f"{data.loc['2026-09-01','pce']:.2f}"`%**, and unemployment was **`{python} f"{data.loc['2026-09-01','UNRATE']:.2f}"`%**. PCE inflation remained above target. Only 13 calendar months follow the transition in this dataset, including one missing CPI/unemployment month. That is too short to establish the new framework's longer-run success.
+
+The evidence shows adaptation and mixed outcomes: persistent undershooting before FAIT, a major overshoot and subsequent disinflation during FAIT, and an incomplete return to target afterward. Unemployment is only one labor-market indicator. Supply disruptions, fiscal policy, expectations, and earlier monetary policy also matter; policy lags cross framework boundaries. These descriptive charts cannot isolate the contribution of the framework from those influences.
+
+## Sources and reproducibility
+
+Data sources and policy references are linked beside the claims they support. The analysis uses the [course assignment](https://georgehagstrom.github.io/DATA608Fall2026/assignments/stories/story2.html) and the supplied template, reproduced below as an assignment reference. Raw FRED tables, their retrieval date and checksums, derived monthly data, and validation summaries accompany the source. Rendering uses the archived data, so later revisions do not silently change the results. This Quarto file runs the accompanying Python analysis.py file; code is hidden in the report. Keep the Python source and data folder beside this file when rendering.
+
+{{< pagebreak >}}
+
+## Appendix: supplied assignment template
+
+The following assignment text is retained for reference. Its “maximum unemployment” wording and description of a point-in-time inflation target are corrected in the report above; its contextual causal statements are not treated as findings from this analysis.
+
+The Federal Reserve is an organization that sets monetary policy in the United States, influencing short term interest rates. The Federal Reserve operates under a *dual mandate* from Congress, aiming to achieve price stability and maximum unemployment. You can read about it here: [Dual Mandate](https://www.stlouisfed.org/in-plain-english/the-fed-and-the-dual-mandate). These seem to be contradictory objectives — see this Wikipedia article on the [Phillips Curve](https://en.wikipedia.org/wiki/Phillips_curve). Another good but short news article which focuses on the specific context of recessions is here: [Soft Landing](https://www.npr.org/2022/07/24/1112770581/inflation-recession-soft-landing-rates-jobs-fed).
+
+
+
+In 2020, the Federal Reserve implemented a large policy change: instead of targeting a 2% inflation rate at each point in time, it targeted a 2% inflation rate over time (this is known as *Flexible Average Inflation Targeting* or ‘FAIT’). This meant that if inflation had been under 2% in previous quarters, the Fed would target inflation rates above 2% for a period of time. The motivation for this change was the macroeconomic conditions of the 2010s, during which the Phillips Curve did not show the typical negative relationship between unemployment rate and inflation rate. In particular, low unemployment in the late 2010s led the Fed to expect a large increase in inflation unless interest rates were increased. These rate increases were followed by further declines in unemployment, but problems in other parts of the market forced the Fed to reverse its rate increases. The unexpected dynamics of the 2010s motivated the Fed to switch to FAIT. An excellent article written shortly after the adoption of FAIT is [FAIT Accompli](https://www.slowboring.com/p/fait-accompli). In August 2025, the Fed ended the FAIT regime and has returned to an approach similar to pre-2020.
+
+
+
+For this data story, you should create a short series of data visualizations telling the story of how the Fed has adapted policy to meet its dual mandate and whether those policies (i.e., the pre-FAIT explicit targeting and FAIT flexible targeting) were successful.
+
+
+
+For this story you will need to source the following data for the last 30 years (you can vary this as you think is most informative):
+
+- The Consumer Price Index (CPI) (Bureau of Labor Statistics): note that there are numerous ways to define a CPI, and you can create a custom definition on the BLS page. If you want the standard CPI it is the CPI for all Urban Consumers, or CPI-U. You can find this and other BLS datasets here: [BLS Top Picks](https://data.bls.gov/toppicks?survey=bls). Please remember that inflation is defined as a rate of change of CPI.
+- The Fed Funds Rate (FRED) (Federal Reserve Board): This can be found here: [FEDFUNDS on FRED](https://fred.stlouisfed.org/series/FEDFUNDS)
+- Unemployment Rate (Bureau of Labor Statistics): I recommend using the seasonally adjusted rate. This can be found here: [UNRATE on FRED](https://fred.stlouisfed.org/series/UNRATE)
+
+Additionally, you may find visual frameworks such as the one presented here (describing targeting in the pre-FAIT period) as useful templates on which to construct your data story: [Chicago Fed Bullseye](https://www.chicagofed.org/research/dual-mandate/dual-mandate)
+
+
+
+**Notes:**
+
+1. Use Quarto and R or Python to compose your report.
+2. Remember, the Fed raises rates after reviewing the CPI and other data, and unemployment (layoffs) occurs after company operating costs go up.
+3. This assignment is due at the end of week four of the semester.
