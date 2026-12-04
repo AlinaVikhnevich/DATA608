@@ -1,0 +1,551 @@
+---
+title: "Data Story 4: Airbnb Revenue Analysis"
+author: "Alina Vikhnevich"
+subtitle: "Comparable listings, practical hosting questions"
+date: "2026-12-03"
+format:
+  pdf:
+    documentclass: article
+    papersize: letter
+    geometry: margin=0.8in
+    fontsize: 11pt
+    colorlinks: true
+jupyter: python3
+execute:
+  echo: false
+  warning: false
+  message: false
+  daemon: false
+fig-pos: H
+---
+
+**Instructor:** George Hagstrom
+
+```{python}
+#| label: libraries
+#| include: false
+from pathlib import Path
+import json
+import hashlib
+import re
+import importlib.metadata
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from matplotlib.ticker import FuncFormatter
+from IPython.display import display, Image
+```
+
+```{python}
+#| label: load-data
+#| include: false
+project_dir = Path.cwd()
+data_dir = project_dir / "data"
+figure_dir = project_dir / "figures"
+figure_dir.mkdir(exist_ok=True)
+listings = pd.read_csv(data_dir / "nyc_airbnb_listings.csv", low_memory=False)
+# I keep the original files unchanged so the same inputs can be used again.
+source_hashes = {name: hashlib.sha256((data_dir / name).read_bytes()).hexdigest()
+                 for name in ["nyc_airbnb_listings.csv", "neighbourhoods.geojson"]}
+```
+
+```{python}
+#| label: validate-data
+#| include: false
+assert listings.id.is_unique
+assert listings.price.notna().all() and listings.price.gt(0).all()
+assert listings.occupancy.notna().all() and listings.occupancy.between(0, 1).all()
+assert listings.revenue.notna().all() and listings.revenue.ge(0).all()
+np.testing.assert_allclose(listings.revenue, listings.price * listings.occupancy, rtol=0, atol=1e-9)
+assert listings.accommodates.ge(1).all()
+assert listings.bedrooms.dropna().ge(0).all()
+assert listings.bedrooms.dropna().mod(1).eq(0).all()
+for column in ["review_scores_rating", "review_scores_cleanliness", "review_scores_communication"]:
+    assert listings[column].dropna().between(1, 5).all()
+assert listings.borough.equals(listings.neighbourhood_group)
+missing_counts = listings.isna().sum()
+```
+
+```{python}
+#| label: prepare-variables
+#| include: false
+listings["stay_segment"] = np.where(listings.minimum_nights < 30, "Under 30 nights", "30+ nights")
+for column in ["host_response_rate", "host_acceptance_rate"]:
+    listings[column + "_numeric"] = pd.to_numeric(listings[column].str.rstrip("%"), errors="coerce")
+    assert listings[column + "_numeric"].dropna().between(0, 100).all()
+listings["superhost"] = listings.host_is_superhost.astype("boolean")
+listings["fast_response"] = listings.host_response_time.eq("within an hour").astype("boolean")
+listings.loc[listings.host_response_time.isna(), "fast_response"] = pd.NA
+listings["instant_booking"] = listings.instant_bookable.astype("boolean")
+listings["high_cleanliness"] = listings.review_scores_cleanliness.ge(4.8).astype("boolean")
+listings["high_communication"] = listings.review_scores_communication.ge(4.8).astype("boolean")
+listings.loc[listings.review_scores_cleanliness.isna(), "high_cleanliness"] = pd.NA
+listings.loc[listings.review_scores_communication.isna(), "high_communication"] = pd.NA
+amenity_lists = listings.amenities.map(json.loads)
+assert amenity_lists.map(lambda value: isinstance(value, list)).all()
+# I match whole amenity terms so a dishwasher is not counted as a washer.
+listings["wifi"] = amenity_lists.map(lambda values: any(re.search(r"\bwifi\b", value.lower()) for value in values))
+listings["air_conditioning"] = amenity_lists.map(lambda values: any("air conditioning" in value.lower() for value in values))
+listings["workspace"] = amenity_lists.map(lambda values: any(value.lower() == "dedicated workspace" for value in values))
+listings["washer"] = amenity_lists.map(lambda values: any(re.search(r"\bwasher\b", value.lower()) for value in values))
+listings["private_bathroom"] = (~listings.bathrooms_shared).astype("boolean")
+# I leave unclear bathroom descriptions unclassified.
+listings.loc[listings.bathrooms.isna() | listings.bathrooms.le(0) | listings.bathrooms_text.isna(), "private_bathroom"] = pd.NA
+assert amenity_lists.map(len).eq(listings.n_amenities).all()
+```
+
+```{python}
+#| label: set-plot-style
+#| include: false
+blue = "#0072B2"
+orange = "#D55E00"
+gray = "#66717A"
+ink = "#263238"
+plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 10,
+    "axes.titlesize": 13, "axes.titleweight": "bold", "axes.titlelocation": "left",
+    "axes.labelcolor": ink, "text.color": ink, "axes.spines.top": False,
+    "axes.spines.right": False, "axes.spines.left": False, "axes.spines.bottom": False,
+    "xtick.color": ink, "ytick.color": ink, "savefig.facecolor": "white"})
+source_note = "Source: Professor-supplied NYC Airbnb data; occupancy and revenue are modeled."
+
+def finish_figure(figure, filename):
+    figure.savefig(figure_dir / filename, dpi=200, facecolor="white")
+    plt.close(figure)
+    display(Image(filename=str(figure_dir / filename)))
+```
+
+```{python}
+#| label: build-peer-groups
+#| include: false
+peer_keys = ["neighborhood", "property_type", "room_type", "accommodates", "bedrooms", "stay_segment"]
+complete_listings = listings.dropna(subset=peer_keys).copy()
+complete_listings["peer_group"] = complete_listings.groupby(peer_keys, sort=True).ngroup()
+peer_groups = complete_listings.groupby("peer_group").agg(
+    group_size=("id", "size"), unique_hosts=("host_id", "nunique"),
+    revenue_median=("revenue", "median"), price_median=("price", "median"),
+    occupancy_median=("occupancy", "median"))
+eligible_groups = peer_groups.loc[(peer_groups.group_size >= 20) &
+                                 (peer_groups.unique_hosts >= 5) & (peer_groups.revenue_median > 0)]
+benchmarked = complete_listings.join(eligible_groups, on="peer_group", how="inner").copy()
+benchmarked["revenue_index"] = 100 * benchmarked.revenue / benchmarked.revenue_median
+benchmarked["relative_price"] = 100 * benchmarked.price / benchmarked.price_median
+benchmarked["relative_occupancy"] = 100 * benchmarked.occupancy / benchmarked.occupancy_median
+performance_order = ["Lower-performing", "Near benchmark", "Higher-performing"]
+benchmarked["performance"] = np.select([benchmarked.revenue_index <= 75, benchmarked.revenue_index >= 125],
+    [performance_order[0], performance_order[2]], default=performance_order[1])
+assert benchmarked.group_size.ge(20).all() and benchmarked.unique_hosts.ge(5).all()
+assert benchmarked.revenue_median.gt(0).all() and benchmarked.occupancy_median.gt(0).all()
+assert benchmarked.id.is_unique
+performance_counts = benchmarked.performance.value_counts().reindex(performance_order, fill_value=0)
+performance_profile = benchmarked.groupby("performance")[["relative_price", "relative_occupancy"]].median().reindex(performance_order)
+borough_order = ["Bronx", "Brooklyn", "Manhattan", "Queens", "Staten Island"]
+room_order = ["Entire home/apt", "Private room", "Shared room"]
+context_summary = listings.groupby(["room_type", "borough"]).revenue.agg(["median", "size"])
+```
+
+```{python}
+#| label: compare-features
+#| include: false
+feature_specs = [
+    ("Hosting", "superhost", "Superhost", "Not a Superhost"),
+    ("Hosting", "fast_response", "Responds within an hour", "Slower reported response"),
+    ("Hosting", "instant_booking", "Instant booking enabled", "Instant booking disabled"),
+    ("Guest experience", "high_cleanliness", "Cleanliness score 4.8+", "Cleanliness score below 4.8"),
+    ("Guest experience", "high_communication", "Communication score 4.8+", "Communication score below 4.8"),
+    ("Amenities", "wifi", "Wifi listed", "Wifi not listed"),
+    ("Amenities", "air_conditioning", "Air conditioning listed", "Air conditioning not listed"),
+    ("Amenities", "workspace", "Dedicated workspace listed", "Workspace not listed"),
+    ("Amenities", "washer", "Washer access listed", "Washer access not listed"),
+    ("Amenities", "private_bathroom", "Private bathroom", "Shared bathroom")]
+feature_records = []
+comparison_details = []
+for section, feature, label, reference in feature_specs:
+    comparison_data = benchmarked
+    if section == "Guest experience":
+        comparison_data = comparison_data.loc[comparison_data.number_of_reviews >= 10]
+    comparison_data = comparison_data.dropna(subset=[feature])
+    per_group = comparison_data.groupby(["peer_group", feature]).revenue.agg(["median", "size"]).unstack(feature)
+    # Both categories need enough listings within the same group.
+    if True not in per_group["size"].columns or False not in per_group["size"].columns:
+        valid = per_group.iloc[0:0]
+    else:
+        valid = per_group.loc[(per_group["size"][True] >= 5) & (per_group["size"][False] >= 5) &
+                              (per_group["median"][False] > 0)].copy()
+    if len(valid):
+        gaps = 100 * (valid["median"][True] / valid["median"][False] - 1)
+        feature_n = int(valid["size"][True].sum())
+        reference_n = int(valid["size"][False].sum())
+        for group_id, gap in gaps.items():
+            comparison_details.append({"feature": feature, "peer_group": int(group_id), "gap": float(gap)})
+    else:
+        gaps = pd.Series(dtype=float)
+        feature_n = reference_n = 0
+    feature_records.append(dict(section=section, feature=feature, label=label, reference=reference,
+        groups=len(valid), feature_n=feature_n, reference_n=reference_n, supported=len(valid) >= 5,
+        median_gap=float(gaps.median()) if len(valid) else None,
+        q25=float(gaps.quantile(.25)) if len(valid) else None,
+        q75=float(gaps.quantile(.75)) if len(valid) else None,
+        positive_groups=int((gaps > 0).sum())))
+feature_results = pd.DataFrame(feature_records).set_index("feature")
+feature_group_results = pd.DataFrame(comparison_details)
+
+def comparison_figure(section, title, filename):
+    rows = feature_results.loc[feature_results.section.eq(section)]
+    figure, axis = plt.subplots(figsize=(8, max(3.2, .55 * len(rows) + 1.8)))
+    for position, (feature, row) in enumerate(rows.iterrows()):
+        if row.supported:
+            axis.plot([row.q25, row.q75], [position, position], color=gray, linewidth=3, solid_capstyle="round")
+            axis.scatter(row.median_gap, position, color=blue, s=48, zorder=3)
+            axis.annotate(f"{row.median_gap:+.1f}%", (row.median_gap, position), xytext=(0, 10),
+                          textcoords="offset points", ha="center", fontsize=9, color=blue)
+        else:
+            axis.text(.02, position, "Insufficient comparable groups", transform=axis.get_yaxis_transform(),fontsize=9,color=gray)
+    axis.axvline(0, color=ink, linewidth=.8, linestyle="--")
+    axis.set_yticks(range(len(rows)), rows.label)
+    axis.invert_yaxis()
+    axis.set_xlabel("Within-group median revenue difference (%)")
+    axis.grid(axis="x", color="#E6E6E6", linewidth=.6)
+    axis.set_axisbelow(True)
+    axis.tick_params(length=0)
+    axis.margins(x=.25)
+    axis.set_ylim(len(rows) - .5, -.65)
+    for position, (_, row) in enumerate(rows.iterrows()):
+        axis.text(1.02, position, f"{row.groups} groups\nn={row.feature_n:,} / {row.reference_n:,}",
+                  transform=axis.get_yaxis_transform(), va="center", fontsize=8)
+    figure.suptitle(title,x=.02,y=.99,ha="left",fontsize=13,fontweight="bold")
+    figure.text(.02,.025,"Dots: median group difference. Lines: middle 50% of group differences, not confidence intervals.\n"
+                "Each group has equal weight. Counts show feature / reference listings in qualifying groups.\n"+source_note,fontsize=7)
+    figure.subplots_adjust(left=.32,right=.80,top=.77,bottom=.27)
+    finish_figure(figure,filename)
+```
+
+## 1. What should a host compare against?
+
+**Among similar NYC listings, which hosting practices and features were associated with stronger revenue performance?** I examined this question as an analyst helping existing hosts. The working expectation was that responsiveness, guest experience, and useful amenities would distinguish stronger performers within comparable property groups.
+
+The supplied file contained **`{python} f"{len(listings):,}"` listings**. Revenue meant nightly price multiplied by modeled occupancy, expressed as estimated dollars per calendar night. It was neither annual revenue nor profit. I used the professor's occupancy estimate as supplied (Hagstrom, 2026a, 2026d).
+
+```{python}
+#| label: fig-revenue-context
+#| fig-cap: "Revenue context by borough and room type. Boxes show the middle 50% and whiskers the 5th and 95th percentiles; extreme values remain in the analysis."
+figure, axes = plt.subplots(1,3,figsize=(8,3.6),sharey=True)
+for axis, room in zip(axes, room_order):
+    values = [listings.loc[(listings.room_type == room) & (listings.borough == borough), "revenue"].to_numpy()
+              for borough in borough_order]
+    axis.boxplot(values, positions=range(5), widths=.6, whis=(5,95), showfliers=False, patch_artist=True,
+        boxprops={"facecolor":"#DCE6EC","edgecolor":gray},medianprops={"color":blue,"linewidth":1.8},
+        whiskerprops={"color":gray},capprops={"color":gray})
+    axis.set_xticks(range(5),[f"{borough}\n(n={len(value):,})" for borough,value in zip(borough_order,values)],rotation=45,ha="right",fontsize=7)
+    axis.set_title(room,fontsize=11)
+    axis.set_yscale("symlog",linthresh=10)
+    axis.set_yticks([0,10,50,100,500,1000])
+    axis.yaxis.set_major_formatter(FuncFormatter(lambda value,position:f"${value:,.0f}"))
+    axis.grid(axis="y",color="#E6E6E6",linewidth=.6);axis.tick_params(length=0)
+axes[0].set_ylabel("Estimated revenue per calendar night (USD)",fontsize=9)
+figure.suptitle("Revenue context by borough and room type",x=.02,y=.99,ha="left",fontsize=13,fontweight="bold")
+figure.text(.02,.02,"Scale is linear from $0 to $10 and logarithmic above $10; zero revenue is retained.\n"+source_note,fontsize=7)
+figure.subplots_adjust(left=.10,right=.99,top=.82,bottom=.34,wspace=.12)
+finish_figure(figure,"figure1.png")
+```
+
+Manhattan entire-home listings had median estimated revenue of **$`{python} f"{context_summary.loc[('Entire home/apt', 'Manhattan'), 'median']:.0f}"` per calendar night**, compared with **$`{python} f"{context_summary.loc[('Private room', 'Manhattan'), 'median']:.0f}"` for private rooms**. These unadjusted summaries described context, not hosting success. Some shared-room samples were very small. A fair assessment required closer comparisons that also considered property size and capacity.
+
+{{< pagebreak >}}
+
+## 2. Establishing a fair benchmark
+
+I matched listings on **neighborhood, property type, room type, guest capacity, bedroom count, and minimum-stay category**. Listings requiring fewer than 30 nights were separated from those requiring 30 or more. This mattered because **`{python} f"{listings.stay_segment.eq('30+ nights').mean():.1%}"`** of the full sample required at least 30 nights.
+
+A group needed at least **20 listings, five distinct hosts, and positive median revenue**. Twenty observations provided a workable basis for a median; the host requirement prevented a single operator from defining the entire comparison. These were practical safeguards, not guarantees of independent or perfectly comparable observations. Listings with missing matching fields or insufficient peers remained unclassified.
+
+For each eligible listing, I calculated a revenue index: **100 × listing revenue ÷ its group median**. An index of 100 meant revenue equaled the peer median. Lower performers had an index of 75 or less; higher performers had an index of 125 or more. The middle category covered values between those thresholds. These 25% bands were screening rules, not profitability or statistical-significance tests. The median included the listing itself and reduced sensitivity to extreme values.
+
+```{python}
+#| label: fig-benchmark-performance
+#| fig-cap: "Revenue relative to comparable listings. The three colors identify the approved screening categories, not profitability."
+figure, axis = plt.subplots(figsize=(8,3.3))
+# An empirical cumulative distribution retains every listing, including the extremes.
+for category, color in zip(performance_order,[orange,gray,blue]):
+    ordered = benchmarked.sort_values("revenue_index")
+    ranks = np.arange(1,len(ordered)+1)/len(ordered)*100
+    mask = ordered.performance.eq(category)
+    axis.scatter(ordered.loc[mask,"revenue_index"],ranks[mask],s=8,color=color,rasterized=True)
+axis.set_xscale("symlog",linthresh=100)
+axis.set_xticks([0,75,125,250,1000,5000])
+axis.xaxis.set_major_formatter(FuncFormatter(lambda value,position:f"{value:,.0f}"))
+for point in [75,100,125]:axis.axvline(point,color=gray,ls=":" if point!=100 else "--",lw=.8)
+axis.set_xlabel("Revenue index (100 = comparable-group median)")
+axis.set_ylabel("Cumulative share of listings (%)")
+axis.grid(axis="y",color="#E6E6E6",linewidth=.6);axis.tick_params(length=0)
+figure.suptitle(f"{performance_counts[performance_order[0]]/len(benchmarked):.0%} fall at least 25% below their peer median",x=.02,y=.99,ha="left",fontsize=13,fontweight="bold")
+for position,(category,color) in enumerate(zip(performance_order,[orange,gray,blue])):
+    count=int(performance_counts[category])
+    figure.text(.02+position*.33,.86,f"{category}: {count:,} ({count/len(benchmarked):.0%})",color=color,fontsize=9)
+figure.text(.02,.015,"Index axis is linear through 100 and logarithmic above 100; all benchmarked listings are shown.\n"+source_note,fontsize=7)
+figure.subplots_adjust(left=.10,right=.98,top=.77,bottom=.25)
+finish_figure(figure,"figure2.png")
+```
+
+The rules retained **`{python} f"{len(benchmarked):,}"` listings across `{python} len(eligible_groups)` groups**, or **`{python} f"{len(benchmarked)/len(listings):.1%}"`** of the supplied sample. There were **`{python} f"{performance_counts['Lower-performing']:,}"` lower performers** and **`{python} f"{performance_counts['Higher-performing']:,}"` higher performers**.
+
+Coverage was selective: **`{python} f"{benchmarked.stay_segment.eq('30+ nights').mean():.1%}"`** of benchmarked listings required at least 30 nights, and none were shared rooms. The findings therefore apply mainly to well-represented entire-home and private-room segments, especially longer stays. A low index identified a listing to investigate, not a recoverable revenue amount.
+
+{{< pagebreak >}}
+
+## 3. Understanding the revenue gap
+
+Once the peer groups were established, I examined whether the performance categories differed in price, occupancy, or both. Each listing's price and modeled occupancy were divided by the corresponding peer median and multiplied by 100. Figure 3 shows the median of each relative measure within a performance category.
+
+Revenue was defined by these two inputs. This comparison described the arithmetic behind the categories; it did not discover independent causes of revenue.
+
+```{python}
+#| label: fig-price-occupancy-profile
+#| fig-cap: "Price and modeled occupancy relative to peer medians. Each point is a median across listings in a performance category."
+figure, axes=plt.subplots(1,2,figsize=(8,3.3),sharey=True)
+for axis,column,title in zip(axes,["relative_price","relative_occupancy"],["Nightly price","Modeled occupancy"]):
+    axis.axvline(100,color=gray,ls="--",lw=.8)
+    for position,(category,color) in enumerate(zip(performance_order,[orange,gray,blue])):
+        value=performance_profile.loc[category,column]
+        axis.scatter(value,position,color=color,s=60)
+        axis.annotate(f"{value:.0f}",(value,position),xytext=(7,0),textcoords="offset points",va="center",fontsize=10)
+    axis.set_title(title,fontsize=11)
+    axis.set_xlabel("Index (100 = comparable-group median)",fontsize=8)
+    axis.set_yticks(range(3),performance_order)
+    axis.set_xlim(0,max(150,float(performance_profile[column].max())*1.25))
+    axis.set_ylim(2.5,-.5);axis.grid(axis="x",color="#E6E6E6",linewidth=.6);axis.tick_params(length=0)
+figure.suptitle("Lower revenue coincides with lower modeled occupancy",x=.02,y=.99,ha="left",fontsize=13,fontweight="bold")
+figure.text(.02,.02,"Revenue is defined as price × occupancy. These profiles describe that arithmetic, not independent drivers.\n"+source_note,fontsize=7)
+figure.subplots_adjust(left=.20,right=.98,top=.75,bottom=.25,wspace=.20)
+finish_figure(figure,"figure3.png")
+```
+
+Lower performers had a median price index of **`{python} f"{performance_profile.loc['Lower-performing', 'relative_price']:.0f}"`**, but an occupancy index of only **`{python} f"{performance_profile.loc['Lower-performing', 'relative_occupancy']:.0f}"`**. Their typical relative price was close to the peer median, while their relative modeled occupancy was much lower. Higher performers had corresponding indices of **`{python} f"{performance_profile.loc['Higher-performing', 'relative_price']:.0f}"`** and **`{python} f"{performance_profile.loc['Higher-performing', 'relative_occupancy']:.0f}"`**.
+
+For a host, the first question would be why the listing attracted fewer occupied nights relative to peers, rather than whether its nightly price was simply too low. The data could not determine whether lowering prices would increase bookings enough to improve revenue. Calendar restrictions and blocked dates also deserve attention because occupancy was modeled from availability. The plotted medians were calculated separately and should not be multiplied to reconstruct a category's revenue index.
+
+{{< pagebreak >}}
+
+## 4. Hosting practices worth examining
+
+I compared hosting practices inside the approved property groups. For each practice, a group needed at least five listings with the characteristic and five in the reference category. The reference median also had to be positive. I calculated **100 × (feature-group median revenue ÷ reference-group median revenue − 1)** within each group, then took the median of those differences. Every group received equal weight.
+
+A reported comparison needed at least five qualifying groups. Missing responses were excluded from that comparison, not treated as poor hosting. The lines in Figure 4 show the middle half of group differences, not confidence intervals. These separate comparisons did not isolate one practice from all other hosting characteristics.
+
+```{python}
+#| label: fig-hosting-practices
+#| fig-cap: "Hosting-practice comparisons within matched property groups. Reference categories are non-Superhosts, slower reported responses, and instant booking disabled."
+comparison_figure("Hosting","Superhost status shows the largest hosting gap","figure4.png")
+```
+
+Superhost listings showed a median within-group revenue difference of **`{python} f"{feature_results.at['superhost', 'median_gap']:+.1f}%"`** across **`{python} int(feature_results.at['superhost', 'groups'])` groups**. The difference was positive in **`{python} int(feature_results.at['superhost', 'positive_groups'])`** of those groups. Responses within an hour were associated with a **`{python} f"{feature_results.at['fast_response', 'median_gap']:+.1f}%"`** median difference, although the middle-half range included negative values.
+
+Instant booking showed a smaller median difference of **`{python} f"{feature_results.at['instant_booking', 'median_gap']:+.1f}%"`**, with substantial variation across groups. This did not support treating the setting as a reliable revenue shortcut. Superhost status may reflect a broader combination of experience, service, and listing quality. The more practical next step was to examine guest-facing practices a host could review directly.
+
+{{< pagebreak >}}
+
+## 5. Guest experience and physical features
+
+### Guest experience
+
+I used cleanliness and communication scores to investigate that service question. A score of **4.8 or above** was compared with a lower score, using the same within-group method. Only listings with **at least ten reviews** were included, reducing reliance on a rating based on one or two stays. Ten reviews did not make ratings equally precise, and the 4.8 threshold was an analytical choice rather than a platform eligibility rule.
+
+```{python}
+#| label: fig-guest-experience
+#| fig-cap: "Guest-experience comparisons among listings with at least ten reviews. Each reference category has a score below 4.8."
+comparison_figure("Guest experience","Better guest scores coincide with higher revenue","figure5.png")
+```
+
+Higher cleanliness scores were associated with a **`{python} f"{feature_results.at['high_cleanliness', 'median_gap']:+.1f}%"`** median revenue difference across **`{python} int(feature_results.at['high_cleanliness', 'groups'])` groups**. Higher communication scores showed **`{python} f"{feature_results.at['high_communication', 'median_gap']:+.1f}%"`** across **`{python} int(feature_results.at['high_communication', 'groups'])` groups**. The similar central estimates came from different sets of properties and should not be interpreted as equal effects.
+
+The cleanliness differences were positive in **`{python} int(feature_results.at['high_cleanliness', 'positive_groups'])` groups**, while communication differences were positive in **`{python} int(feature_results.at['high_communication', 'positive_groups'])`**. The variability matters: a high score did not guarantee higher revenue. Still, cleaning consistency and clear guest communication were reasonable areas for a host to audit before making expensive physical changes. Ratings and revenue were observed together, so the direction of influence remained unresolved.
+
+{{< pagebreak >}}
+
+### Amenities and bathroom arrangement
+
+I parsed the supplied amenity lists for Wifi, air conditioning, dedicated workspace, and washer access, including listed variants such as paid or shared washer access. A missing amenity label meant **not listed**, not proven absence. Bathroom arrangement was examined separately as a physical characteristic. Missing or zero-bathroom descriptions were left unclassified rather than assumed to represent a private bathroom. The comparison rules and equal group weighting remained unchanged.
+
+```{python}
+#| label: fig-amenity-comparisons
+#| fig-cap: "Amenity and bathroom comparisons within matched groups. Amenity references are listings without the feature listed; the bathroom reference is shared facilities."
+comparison_figure("Amenities","Workspace and washer access show positive gaps","figure6.png")
+```
+
+Workspace listings showed a **`{python} f"{feature_results.at['workspace', 'median_gap']:+.1f}%"`** median difference; washer access showed **`{python} f"{feature_results.at['washer', 'median_gap']:+.1f}%"`**. Both were positive in a majority of qualifying groups. Their relevance should be interpreted alongside the sample's concentration in longer-stay listings, without assuming that adding either feature would produce the observed difference.
+
+Air conditioning showed **`{python} f"{feature_results.at['air_conditioning', 'median_gap']:+.1f}%"`** and private bathrooms **`{python} f"{feature_results.at['private_bathroom', 'median_gap']:+.1f}%"`**, with group differences spanning both directions. Those results do not establish that these features reduce revenue or should be removed. **Wifi had no qualifying comparison groups**, so its revenue association could not be assessed under the approved rules.
+
+For existing hosts, accurately describing workspace and laundry access is a more defensible first step than assuming that renovation spending will pay for itself. The dataset contained no costs with which to evaluate that decision.
+
+{{< pagebreak >}}
+
+## 6. Priorities for existing hosts
+
+The results supported an ordered review process rather than a list of guaranteed revenue improvements:
+
+1. **Choose the right reference.** Compare the listing with matching properties and stay requirements. Do not assign a performance label when adequate peers are unavailable.
+2. **Investigate an occupancy gap before cutting prices.** Review actual bookings, blocked dates, and stay restrictions alongside the modeled result. A price change should be tested against the host's own booking and cost records.
+3. **Audit service consistency.** Review response practices, cleaning routines, and guest instructions. The positive associations justified attention, not a promised revenue increase or a claim that Superhost status alone caused better results.
+4. **Clarify existing amenities before investing.** Check that workspace and laundry descriptions are accurate. Any proposed addition needs a separate cost assessment; the observed revenue differences are not returns on investment.
+
+### Limitations
+
+The supplied sample included only priced, bookable listings with at least one review. It did not represent all NYC listings or prospective hosts. The latest recorded review was **`{python} listings.last_review.max()`**, and the file lacked a scrape date, so these findings should not be treated as current market estimates. Occupancy was a modeled approximation, and listed prices were not a record of realized transaction prices (Hagstrom, 2026a; Inside Airbnb, n.d.).
+
+Strict matching improved comparability but excluded most listings. Differences in condition, exact location, bathroom provision, restrictions, and host experience could remain. Multiple listings shared hosts, and feature comparisons used different subsets. Medians limited the influence of extreme prices, but did not verify their accuracy. The descriptive ranges were not statistical tests, and separate feature gaps cannot be added together.
+
+The file did not establish legal compliance or include operating costs. The findings therefore describe revenue associations, not net profit, causal effects, or verified investment recommendations.
+
+### Conclusion
+
+The evidence broadly supported the working expectation that service and guest experience would distinguish revenue performance among similar properties. Superhost status, faster responses, and stronger cleanliness and communication scores showed positive median differences. Workspace and washer access also showed positive associations, while Wifi could not be assessed and the other physical features showed mixed patterns.
+
+The clearest practical lesson was to combine a fair property benchmark with a review of booking performance and guest-facing practices. That offered existing hosts a focused set of questions to test using their own records, without turning observational comparisons into promises.
+
+{{< pagebreak >}}
+
+## References
+
+```{=latex}
+\begingroup
+\everypar{\hangindent=0.25in\hangafter=1}
+```
+
+Hagstrom, G. I. (2026a). *Data story 4: Airbnb revenue analysis* [Course project instructions]. CUNY School of Professional Studies. <https://georgehagstrom.github.io/DATA608Fall2026/assignments/stories/story4.html>
+
+Hagstrom, G. I. (2026b). *DATA 608 meetup 7: Working with color* [Lecture slides]. CUNY School of Professional Studies. <https://georgehagstrom.github.io/DATA608Fall2026/meetups/meetup-7/meetup-7.html>
+
+Hagstrom, G. I. (2026c). *Meetup 6: Narrative structure* [Lecture slides]. CUNY School of Professional Studies. <https://georgehagstrom.github.io/DATA608Fall2026/meetups/meetup-6/meetup-6.html>
+
+Hagstrom, G. I. (2026d). *NYC Airbnb listings* [Data set]. CUNY School of Professional Studies. <https://georgehagstrom.github.io/DATA608Fall2026/assignments/stories/data/nyc_airbnb_listings.csv>
+
+Inside Airbnb. (n.d.). *Data dictionary for listings.csv detailed file* (Version 4.3) [Data dictionary]. Retrieved December 3, 2026, from <https://docs.google.com/spreadsheets/d/1iWCNJcSutYqpULSQHlNyGInUvHg2BoUGoNRIGa6Szc4/edit?gid=1322284596>
+
+Okabe, M., & Ito, K. (2008, September 24). *Color universal design (CUD): How to make figures and presentations that are friendly to colorblind people*. <https://jfly.uni-koeln.de/color/>
+
+Stone, M. (2006, January 17). *Choosing colors for data visualization*. <https://georgehagstrom.github.io/DATA608Fall2026/modules/readings/choosing_colors.pdf>
+
+```{=latex}
+\endgroup
+```
+
+**Design note.** The figures followed a question, comparison, and resolution sequence. Gray supplied context, while blue and orange distinguished meaningful categories. Direct labels supplemented color, and the charts used a consistent typeface and accessible palette (Hagstrom, 2026b, 2026c; Okabe & Ito, 2008; Stone, 2006).
+
+```{python}
+#| label: record-validation
+#| include: false
+validation = {
+    "rows":len(listings),"columns":len(missing_counts),"duplicate_ids":int(listings.id.duplicated().sum()),
+    "missing":{key:int(missing_counts[key]) for key in ["bedrooms","bathrooms","host_response_time","host_is_superhost","review_scores_cleanliness","review_scores_communication"]},
+    "zero_occupancy":int(listings.occupancy.eq(0).sum()),
+    "price_max":float(listings.price.max()),"price_p99":float(listings.price.quantile(.99)),
+    "latest_review":listings.last_review.max(),
+    "stay_counts":{str(key):int(value) for key,value in listings.stay_segment.value_counts().items()},
+    "eligible_groups":len(eligible_groups),"benchmarked":len(benchmarked),
+    "benchmarked_hosts":int(benchmarked.host_id.nunique()),
+    "incomplete_peer_keys":len(listings)-len(complete_listings),
+    "groups_dropped_host_rule":int(((peer_groups.group_size>=20)&(peer_groups.unique_hosts<5)).sum()),
+    "groups_dropped_zero_median":int(((peer_groups.group_size>=20)&(peer_groups.unique_hosts>=5)&(peer_groups.revenue_median<=0)).sum()),
+    "performance_counts":{key:int(value) for key,value in performance_counts.items()},
+    "performance_profile":performance_profile.to_dict(orient="index"),
+    "peer_room_counts":benchmarked.room_type.value_counts().to_dict(),
+    "peer_stay_counts":benchmarked.stay_segment.value_counts().to_dict(),
+    "feature_results":json.loads(feature_results.reset_index().to_json(orient="records")),
+    "context_summary":context_summary.reset_index().to_dict(orient="records"),
+    "source_sha256":source_hashes,
+    "versions":{name:importlib.metadata.version(name) for name in ["pandas","numpy","matplotlib","ipykernel","nbclient","nbformat","PyYAML"]}}
+(project_dir/"validation.json").write_text(json.dumps(validation,indent=2),encoding="utf-8")
+```
+
+<!--
+Professor's original template, preserved verbatim:
+
+---
+title: "Data Story 4: Airbnb Revenue Analysis"
+---
+
+## Assignment
+
+You have been given a dataset consisting of two files, `nyc_airbnb_listings.csv` and
+`neighborhoods.geojson`. The goal of this assignment is to tell a visual story
+about the factors that differentiate profitable airbnbs from unprofitable airbnbs. You should imagine that you are either an analyst at airbnb looking for ways to help hosts become more profitable or to suggest to make suggestions about who should become a host, or a real estate investor looking to either acquire (or help manage) short term rental properties.
+
+Based on your analysis, you can phrase your story in different ways (these are just suggestions):
+
+- You could identify listings which are underperforming and the factors that they could change to improve their revenue
+- You could identify neighborhoods where new airbnbs are likely to be successful
+and the characteristics that you would look for in a property.
+
+The data file `nyc_airbnb_listings.csv` contains information on airbnb listings in 
+New York City. It includes the nightly price of the listing, the modeled occupancy 
+rate (in reality occupancy rates are not public, I did my best to find an accurate estimate which you can assume is true for the purposes of this assignment), information about the location and amenities of the listing, information about the host and other properties that they manage, and information about the satisfaction
+of the guests that stay at the listing. A data dictionary is included at the end
+of this document. The source of the data is the website [https://insideairbnb.com/](https://insideairbnb.com/). Our dataset consistes only of listings that had a list price, were bookable, and had at least
+one review, and as such is substantially smaller than the original dataset. 
+
+## Tips and Information About Airbnb
+
+Airbnb is an internet company that helps hosts list short term rentals. It competes with individual hotels and resorts and other short term rental websites, e.g. [booking.com](booking.com). Both users and hosts have profiles on the website, and 
+receive reviews from the other party after a stay. Hosts range from individuals 
+who own their own property and are renting out a single room, to companies which 
+professionally manage a large number of rental properties. In New York City, airbnbs are regulated, and certain types of listings are banned (short-term rentals must be owner occupied), however compliance with this regulation may be less than 100%.
+
+There are several factors to consider when tyring to understand if a given level
+of revenue is good or not. Properties should be compared as much as possible on an apples-to-apples basis, meaning that renting a room for a single occupant in a house in an unpopular neighborhood shouldn't be directly compared to renting a 5 
+bedroom rooftop apartment in a neighborhood near tourist areas. When making comparisons factor in things like the size of the listing, the number of people it can accommodate, and the location. 
+
+You may build a predictive model of revenue of you would like, but it is not required, but build your presentation with a corporate but non-data science audience in mind. Depending on what story you decide to tell, you should consider the factors that will be changeable: a host can change the price of their listing or work to become a better host (with a higher response rate, superhost status, spend more effort cleaning the apartment, etc), or they can allow a better host to manage their listing, but they won't be able to change the physical properties of their listing. An investor, on the other hand, can choose to look for certain types of properties in targeted neighborhoods, and airbnb can choose to advertise to people who have certain types of properties in targeted neighborhoods.
+
+You are encouraged to research factors that might make an airbnb profitable especially if you are stuck. Here are two basic websites with some suggestions
+if you need a starting point:
+
+[https://www.investopedia.com/articles/personal-finance/103015/10-tips-running-successful-airbnb-property.asp](https://www.investopedia.com/articles/personal-finance/103015/10-tips-running-successful-airbnb-property.asp)
+
+[https://www.igms.com/airbnb-pricing/](https://www.igms.com/airbnb-pricing/)
+
+
+## Data Dictionary
+
+Most of the variables in this data file are described on the data dictionary page
+of `insideairbnb.com`:
+
+[https://docs.google.com/spreadsheets/d/1iWCNJcSutYqpULSQHlNyGInUvHg2BoUGoNRIGa6Szc4/edit?gid=1322284596#gid=1322284596](https://docs.google.com/spreadsheets/d/1iWCNJcSutYqpULSQHlNyGInUvHg2BoUGoNRIGa6Szc4/edit?gid=1322284596#gid=1322284596)
+
+However, I have created a few additional variables which are important for the assignment:
+
+- `occupancy`: The fraction of nights in the past year where this airbnb was booked. This quantity is modeled using by webscraping airbnb each month and looking at the fraction of days in the next month where the airbnb is unavailable. The methodology for this is imperfect, occupancy is at best a crude approximation and at worth a step above synthetic data, so please don't go start a business based on the results of this assignment!
+- `revenue`: This is the price of the airbnb times the occupancy rate. This is equal to the revenue per night
+- `occupancy_level`: This variable categorizes listings into three categories, `Low`, `Medium`, and `High` occupancy. The levels are 33% or less occupancy, 33% to 66% occupancy, and greater than 66% occupancy
+- `borough`: The borough of the listings
+- `n_amenities`: Count of number of amenities in JSON of the 'amenities' column. You may
+also engineer your own version or consider specific amenities.
+- `neighborhood`: The neighborhood of the listing.  Inside Airbnb's
+  `neighbourhood_cleansed` field. Note that `neighbourhoods.geojson` uses the UK spelling in case you want to join them.
+- `neighbourhood_group`: Identical to `borough`. This is the neighborhood designation from the original dataset. You can use 'borough' instead.
+- `price_per_accommodates`: `price` divided by `accommodates`, nightly price per maximum number of guests.
+- `bathrooms_shared`: `TRUE` when the listing's bathroom is shared rather than
+  private, parsed from `bathrooms_text`.
+
+
+
+## Mapping
+
+Mapping isn't required, but could be useful for your story. You can use `geojsonsf` to read a geojson file into a sf file and then join on neighborhoods. A simple code example which plots the neighborhoods is the following:
+
+```{r}
+#| echo: true
+library(geojsonsf)
+library(ggplot2)
+nyc_geo <- geojson_sf(
+  "/home/georgehagstrom/work/Teaching/DATA608/DataStory4/neighbourhoods.geojson")
+nyc_geo |> ggplot(aes(fill= neighbourhood)) + 
+  geom_sf() +
+   guides(fill = guide_none())
+
+
+```
+
+
+
+
+-->
