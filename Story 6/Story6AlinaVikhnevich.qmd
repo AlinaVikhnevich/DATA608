@@ -1,0 +1,484 @@
+---
+title: "Story 6: Customer Segmentation at Instacart"
+subtitle: "DATA 608: Knowledge and Visual Analytics"
+author: "Alina Vikhnevich"
+date: "2026-12-04"
+date-format: "YYYY-MM-DD"
+format:
+  pdf:
+    documentclass: article
+    papersize: letter
+    geometry: margin=0.8in
+    fontsize: 11pt
+    colorlinks: true
+jupyter: python3
+execute:
+  echo: false
+  warning: false
+  message: false
+  daemon: false
+---
+
+Two customers can order equally often but choose very different baskets. That led to my question: **what customer segments emerge from ordering activity, purchasing volume, and product preferences, and how could those differences inform a more relevant shopping experience?**
+
+My initial expectation was that activity would distinguish customers, while product composition would reveal differences a purchase total could miss. I combined activity with purchasing proportions, then applied dimensionality reduction and K-means. Segment names and business considerations followed the results.
+
+```{python}
+#| label: libraries
+#| include: false
+from pathlib import Path
+import hashlib
+import json
+import zipfile
+import importlib.metadata
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from matplotlib.ticker import FuncFormatter
+from sklearn.preprocessing import StandardScaler
+from sklearn.decomposition import PCA
+from sklearn.cluster import KMeans
+from sklearn.metrics import silhouette_score, adjusted_rand_score
+from joblib import load, dump
+from threadpoolctl import threadpool_limits
+from IPython.display import Image, display
+```
+
+```{python}
+#| label: customer-segmentation
+#| include: false
+root = Path.cwd()
+archive_path = root / 'data/DataStory6_files.zip'
+archive_hash = hashlib.file_digest(archive_path.open('rb'), 'sha256').hexdigest()
+versions = {name: importlib.metadata.version(name) for name in
+            ['pandas','numpy','matplotlib','scikit-learn','scipy','joblib',
+             'threadpoolctl','ipykernel','nbclient','nbformat','PyYAML']}
+# I cache the costly analysis so wording and layout edits do not refit it.
+def analyze_customers(archive_path, archive_hash, versions):
+    with zipfile.ZipFile(archive_path) as archive:
+        users = pd.read_csv(archive.open('user_features.csv'), dtype='int32')
+        orders = pd.read_csv(archive.open('orders.csv'), dtype={
+            'order_id':'int32','user_id':'int32','eval_set':'category',
+            'order_number':'int16','order_dow':'int8','order_hour_of_day':'int8',
+            'days_since_prior_order':'float32'})
+        aisles = pd.read_csv(archive.open('aisles.csv'))
+        products = pd.read_csv(archive.open('products.csv'), usecols=['aisle_id','department_id'])
+        departments = pd.read_csv(archive.open('departments.csv'))
+        assert users.user_id.is_unique and orders.order_id.is_unique
+        assert set(users.user_id) == set(orders.user_id)
+        assert not users.isna().any().any()
+        assert (users.iloc[:,1:] >= 0).all().all()
+        aisle_columns = aisles.aisle.tolist()
+        assert len(aisle_columns) == 134 and set(aisle_columns).issubset(users.columns)
+        days = ['Saturday','Sunday','Monday','Tuesday','Wednesday','Thursday','Friday']
+        totals = users[aisle_columns].sum(axis=1).to_numpy()
+        assert np.array_equal(totals, users[days].sum(axis=1)) and (totals > 0).all()
+        assert orders.order_dow.between(0,6).all()
+        assert orders.days_since_prior_order.dropna().between(0,30).all()
+        assert (orders.days_since_prior_order.isna() == orders.order_number.eq(1)).all()
+        sequence = orders.groupby('user_id').order_number.agg(['min','max','count','nunique'])
+        assert (sequence['min']==1).all() and np.array_equal(sequence['max'],sequence['count'])
+        assert np.array_equal(sequence['count'],sequence['nunique'])
+        # Read only order IDs in chunks to reconcile prepared counts with actual coverage.
+        # No transaction table is loaded into memory.
+        counts = np.zeros(int(orders.order_id.max())+1, dtype='int32')
+        for block in pd.read_csv(archive.open('all_order_products.csv'),
+                                 usecols=['order_id'],dtype='int32',chunksize=2000000):
+            ids, amounts = np.unique(block.order_id.to_numpy(), return_counts=True)
+            counts[ids] += amounts.astype('int32')
+        assert int(counts.sum()) == int(totals.sum())
+        orders['items'] = counts[orders.order_id.to_numpy()]
+        assert int(orders['items'].sum()) == int(counts.sum())
+        observed = orders.loc[orders['items'] > 0].copy()
+        observed_totals = observed.groupby('user_id')['items'].sum().reindex(users.user_id)
+        assert np.array_equal(totals,observed_totals.to_numpy())
+        day_totals = observed.pivot_table(index='user_id',columns='order_dow',values='items',aggfunc='sum',fill_value=0).reindex(users.user_id)
+        day_mapping = {}
+        for day in days:
+            matches = [int(d) for d in day_totals if np.array_equal(users[day].to_numpy(),day_totals[d].to_numpy())]
+            assert len(matches)==1
+            day_mapping[day] = matches[0]
+        assert observed.eval_set.ne('test').all()
+        assert (orders.loc[orders.eval_set.eq('test'),'items']==0).all()
+        assert (orders.loc[orders.eval_set.ne('test'),'items']>0).all()
+        stats = observed.groupby('user_id').agg(orders=('order_id','size'),
+                    cadence=('days_since_prior_order','mean'),
+                    capped_gap_share=('days_since_prior_order',lambda x: x.eq(30).sum()/x.notna().sum()))
+        stats = stats.reindex(users.user_id).reset_index()
+        assert stats.cadence.notna().all()
+        stats['items'] = totals
+        stats['basket'] = stats['items']/stats['orders']
+        stats['labeled_weekend_item_share'] = users[['Saturday','Sunday']].sum(axis=1).to_numpy()/totals
+        stats['aisle_diversity'] = (users[aisle_columns] > 0).sum(axis=1).to_numpy()
+        mapping = products.drop_duplicates().merge(aisles,on='aisle_id',validate='one_to_one').merge(departments,on='department_id',validate='many_to_one')
+        assert mapping.aisle.nunique()==134
+        department_names = sorted(departments.department.tolist())
+        preference_counts = pd.DataFrame({name:users[mapping.loc[mapping.department.eq(name),'aisle'].tolist()].sum(axis=1)
+                                        for name in department_names})
+        assert np.array_equal(preference_counts.sum(axis=1),totals)
+        proportions = preference_counts.to_numpy(dtype='float32')/totals[:,None]
+        assert np.allclose(proportions.sum(axis=1),1)
+        activity = np.log1p(stats[['orders','basket','cadence']].to_numpy())
+        standardized_activity = StandardScaler().fit_transform(activity)/np.sqrt(3)
+        preferences = np.sqrt(proportions)
+        preferences -= preferences.mean(axis=0)
+        preferences /= np.sqrt(preferences.var(axis=0).sum())
+        combined = np.column_stack([standardized_activity,preferences]).astype('float32')
+        assert np.isclose(combined[:,:3].var(axis=0).sum(),1,rtol=1e-4)
+        assert np.isclose(combined[:,3:].var(axis=0).sum(),1,rtol=1e-4)
+        with threadpool_limits(limits=4):
+            pca = PCA(svd_solver='full').fit(combined)
+            retained = int(np.searchsorted(np.cumsum(pca.explained_variance_ratio_),.80)+1)
+            scores = pca.transform(combined)[:,:retained].copy()
+            evaluation = np.random.default_rng(608).choice(len(users),2500,replace=False)
+            candidates, labels, centers = [], {}, {}
+            for k in range(2,9):
+                fit = KMeans(n_clusters=k, n_init=10, max_iter=300, random_state=608).fit(scores)
+                counts_k = np.bincount(fit.labels_,minlength=k)
+                candidates.append({'k':k,'inertia':float(fit.inertia_),
+                    'silhouette':float(silhouette_score(scores[evaluation],fit.labels_[evaluation])),
+                    'min_share':float(counts_k.min()/len(users)),
+                    'iterations':int(fit.n_iter_)})
+                labels[k] = fit.labels_
+                centers[k] = fit.cluster_centers_
+        # Three clusters preserve a useful basket-size split without the sharp silhouette loss at four.
+        selected_k = 3
+        stability = []
+        with threadpool_limits(limits=4):
+            for seed in [609,610]:
+                check = KMeans(n_clusters=selected_k,n_init=10,max_iter=300,random_state=seed).fit(scores)
+                stability.append({'seed':seed,'adjusted_rand':float(adjusted_rand_score(labels[selected_k],check.labels_)),
+                                  'relative_inertia_change':float(check.inertia_/candidates[selected_k-2]['inertia']-1)})
+        audit = {'original_customers':len(users),'analytical_customers':len(stats),
+            'prepared_columns':users.shape[1],'orders_rows':len(orders),
+            'item_observed_orders':len(observed),'item_rows':int(totals.sum()),
+            'eval_sets':orders.eval_set.value_counts().to_dict(),
+            'day_mapping':day_mapping,'missing_first_intervals':int(orders.days_since_prior_order.isna().sum()),
+            'duplicate_customer_ids':int(users.user_id.duplicated().sum()),
+            'duplicate_order_ids':int(orders.order_id.duplicated().sum()),
+            'duplicate_feature_rows':int(users.drop(columns='user_id').duplicated().sum()),
+            'retained_components':retained,'variance_retained':float(pca.explained_variance_ratio_[:retained].sum()),
+            'projection_variance':float(pca.explained_variance_ratio_[:2].sum()),
+            'activity_correlations':pd.DataFrame(activity,columns=['log_orders','log_basket','log_cadence']).corr().to_dict(),
+            'customer_summary':stats.drop(columns='user_id').describe(percentiles=[.01,.25,.5,.75,.99]).to_dict(),
+            'archive_sha256':archive_hash,'versions':versions,'selected_k':selected_k,'stability':stability}
+        return {'customers':stats,'proportions':proportions.astype('float32'),
+            'department_names':department_names,'scores':scores,'variance':pca.explained_variance_ratio_,
+            'loadings':pca.components_,'candidates':pd.DataFrame(candidates),'labels':labels,
+            'centers':centers,'audit':audit}
+
+# End of cached analysis
+# Cache identity includes inputs, versions, and the complete analysis function.
+source = (root/'Story6AlinaVikhnevich.qmd').read_text()
+analysis_code = source.split('def analyze_customers(',1)[1].split('\n# End of cached analysis',1)[0]
+cache_key = hashlib.sha256((archive_hash+json.dumps(versions,sort_keys=True)+analysis_code).encode()).hexdigest()
+cache_dir = root/'.cache'
+cache_dir.mkdir(exist_ok=True)
+cache_file = cache_dir/f'{cache_key}.joblib'
+if cache_file.exists():
+    analysis = load(cache_file)
+else:
+    analysis = analyze_customers(archive_path,archive_hash,versions)
+    dump(analysis,cache_file,compress=3)
+customers = analysis['customers'].copy()
+
+```
+
+
+```{python}
+#| label: segment-profiles
+#| include: false
+selected_k = analysis['audit']['selected_k']
+customers['cluster'] = analysis['labels'][selected_k]
+assert len(customers)==206209 and customers.user_id.is_unique
+assert set(customers.cluster)==set(range(selected_k))
+segment_names = {0:'Frequent orders',1:'Fewer orders, larger baskets',2:'Fewer orders, smaller baskets'}
+colors = {0:'#0072B2',1:'#D55E00',2:'#009E73'}
+markers = {0:'o',1:'s',2:'^'}
+profiles = customers.groupby('cluster').agg(n=('user_id','size'),orders=('orders','median'),
+    items=('items','median'),basket=('basket','median'),cadence=('cadence','median'),
+    day_share=('labeled_weekend_item_share','median'),aisles=('aisle_diversity','median'))
+profiles['share'] = profiles.n/len(customers)*100
+assert profiles.n.sum()==len(customers)
+preference_means = np.stack([analysis['proportions'][customers.cluster.eq(c)].mean(axis=0,dtype='float64') for c in range(selected_k)])
+population_preferences = analysis['proportions'].mean(axis=0,dtype='float64')
+preference_gaps = (preference_means-population_preferences)*100
+selected_departments = np.argsort(np.ptp(preference_means,axis=0))[-6:][::-1]
+plot_sample = np.random.default_rng(609).choice(len(customers),6000,replace=False)
+feature_names = ['Log orders','Log basket size','Log mean interval']+analysis['department_names']
+loading_notes = {f'PC{i+1}':sorted(zip(feature_names,analysis['loadings'][i].astype(float)),key=lambda x:-abs(x[1]))[:5] for i in range(2)}
+validation = dict(analysis['audit'])
+validation.update({'candidates':analysis['candidates'].to_dict('records'),
+  'segments':{segment_names[c]:profiles.loc[c].to_dict() for c in range(selected_k)},
+  'department_names':analysis['department_names'],'preference_means':preference_means.tolist(),
+  'population_preferences':population_preferences.tolist(),'preference_gaps_pp':preference_gaps.tolist(),
+  'displayed_departments':[analysis['department_names'][i] for i in selected_departments],
+  'pca_variance':analysis['variance'].astype(float).tolist(),'leading_loadings':loading_notes,
+  'silhouette_sample':2500,'scatter_sample':6000,'figures':6,
+  'extreme_customer_shares':{segment_names[c]:float((customers.loc[customers.cluster.eq(c),'items']>customers['items'].quantile(.99)).mean()) for c in range(selected_k)}})
+(root/'validation.json').write_text(json.dumps(validation,indent=2,allow_nan=False)+'\n')
+```
+
+```{python}
+#| label: plot-style
+#| include: false
+plt.rcParams.update({'font.family':'DejaVu Sans','font.size':10,'axes.titlesize':12,
+ 'axes.titleweight':'bold','axes.spines.top':False,'axes.spines.right':False,
+ 'text.color':'#263238','axes.labelcolor':'#263238'})
+blue, gray = '#0072B2','#87939B'
+(root/'figures').mkdir(exist_ok=True)
+def finish(fig,number):
+    fig.tight_layout()
+    path=root/'figures'/f'figure{number}.png'
+    fig.savefig(path,dpi=180,bbox_inches='tight',facecolor='white')
+    plt.close(fig)
+    display(Image(filename=str(path)))
+```
+
+## 1. What a recorded customer history contains
+
+### Matching items to the orders that contain them
+
+The prepared file contained **206,209 customers and 142 columns**: an identifier, 134 aisle counts, and seven weekday counts. The order file contained 3,421,083 unique orders. All customers remained; identifiers served only for joins and validation. Nine duplicate feature profiles belonged to distinct customers and were retained.
+
+A chunked transaction check reconciled **33,819,106 product items** to every customer's prepared total and **3,346,083 prior or training orders**. I excluded 75,000 test orders without product records from matching activity calculations. Counting them would understate basket size.
+
+```{python}
+#| label: fig-purchasing-behavior
+#| fig-cap: "Customer histories on logarithmic horizontal scales; bin heights count customers. All figures use professor-provided Instacart data (Hagstrom, 2026a) and my calculations."
+#| fig-pos: H
+fig,axes=plt.subplots(1,2,figsize=(7.2,2.7))
+for ax,column,title in zip(axes,['orders','items'],['Ordering histories vary widely','Purchasing volume has a long tail']):
+    values=customers[column]
+    bins=np.geomspace(values.min(),values.max()+1,28)
+    ax.hist(values,bins=bins,color=gray,edgecolor='white')
+    ax.axvline(values.median(),color=blue,label=f'Median: {values.median():,.0f}')
+    ax.set_xscale('log');ax.set(title=title,xlabel='Observed orders' if column=='orders' else 'Recorded product items',ylabel='Customers')
+    ticks=[3,10,30,100] if column=='orders' else [3,10,30,100,300,1000,3000]
+    ax.set_xticks(ticks,[str(t) for t in ticks],fontsize=8)
+    ax.legend(frameon=False,fontsize=8)
+finish(fig,1)
+```
+
+
+
+The median history contained **10 observed orders and 90 items**, with ranges of 3–100 orders and 3–3,725 items. The long tails motivated logarithmic activity transformations. These were recorded product lines, not purchased unit quantities or dollar spending.
+
+The weekday columns summed to item totals, not order totals. They matched order-day codes 0–6 in the supplied Saturday-to-Friday sequence. I kept that labeling for descriptive profiles without claiming independently verified calendar weekdays. The 206,209 missing order intervals all belonged to first orders, where no previous interval existed; they were omitted from interval averages. No clustering feature required imputation.
+
+## 2. Balancing activity and product preferences
+
+### An RFM-inspired feature set
+
+RFM segmentation usually combines recency, frequency, and monetary value (Chen et al., 2012). Here, prices and reliable calendar recency were unavailable. I used an **RFM-inspired** framework: observed order count, average recorded basket size, and mean days between observed orders. Cadence describes spacing between orders, not recency or evidence of customer churn.
+
+Recorded items equal order count multiplied by average basket size. Including all three as separate distance features would count the same volume relationship twice, so I used order count and basket size and reported total items in the profiles. Their log-transformed correlation was only 0.07. Log order count and cadence were more related (−0.61), but distinguished the amount of recorded history from its spacing.
+
+For preferences, I mapped all 134 aisles to **21 departments** and divided each customer's department counts by that customer's total items. This separated what customers bought from how much they bought. I square-root transformed the proportions, which accommodates zeros and moderates dominance by the largest categories.
+
+### Equal weight before dimensionality reduction
+
+Each activity variable received a log(1 + value) transformation and standardization. I then scaled the three-variable activity block and the centered preference block to have the same total variance. Thus, each contributed **50% of variance before PCA**. I did not standardize every department separately, which could magnify rare categories. Equal block weight was an explicit analytical choice, not a discovered property of the customers.
+
+```{python}
+#| label: fig-pca-variance
+#| fig-cap: "Individual and cumulative variance from PCA on the complete, weighted 24-variable matrix. The dashed line marks the first component count reaching the 80% retention threshold."
+#| fig-pos: H
+fig,ax=plt.subplots(figsize=(7.2,2.8))
+x=np.arange(1,len(analysis['variance'])+1)
+ax.bar(x,analysis['variance']*100,color=gray,label='Individual component')
+ax.plot(x,np.cumsum(analysis['variance'])*100,color=blue,marker='o',ms=3,label='Cumulative variance')
+r=analysis['audit']['retained_components']
+ax.axvline(r,color='#D55E00',ls='--',label=f'{r} retained components')
+ax.axhline(80,color=gray,ls=':',lw=1)
+ax.set(xlabel='Principal component',ylabel='Variance (%)',ylim=(0,105),title=f"{r} components retain {analysis['audit']['variance_retained']*100:.1f}% of weighted variation")
+ax.set_xticks([1,3,6,9,12,15,18,21,24]);ax.legend(frameon=False,fontsize=8,loc='lower right')
+finish(fig,2)
+```
+
+
+
+PCA summarized correlated features into new axes. **Nine components retained 81.5% of weighted variance**; clustering used all nine without whitening or further standardization. The remaining 18.5% was discarded, so finer behavioral distinctions could be lost. This balanced information retention and simplicity rather than choosing dimensions to make a scatterplot look separated.
+
+The leading loadings made the axes interpretable. Component 1 emphasized more orders and shorter intervals, with loadings of 0.69 and −0.68. Component 2 emphasized larger baskets, with a loading of 0.89. These describe the transformed, weighted features, not percentage changes in customer behavior. Department differences also contributed, including to later components.
+
+## 3. Choosing a useful level of detail
+
+I fitted conventional K-means to the full customer dataset for **two through eight clusters**, using seed 608, ten initializations per candidate, and at most 300 iterations. K-means groups customers around nearby centers, so scaling and the chosen feature representation matter (Hagstrom, 2026b; Hahsler, n.d.).
+
+I compared within-cluster variation, silhouette scores, cluster sizes, and the usefulness of the profiles. Silhouette measures whether a customer's assigned group is closer than neighboring groups; values closer to one indicate stronger separation. To avoid an enormous pairwise-distance calculation, the same reproducible sample of **2,500 customers** evaluated every candidate. Model fitting itself was not sampled.
+
+```{python}
+#| label: fig-cluster-choice
+#| fig-cap: "Candidate solutions fitted to all customers. Blue highlights the selected three-cluster solution; silhouette scores use the same evaluation sample."
+#| fig-pos: H
+fig,axes=plt.subplots(1,2,figsize=(7.2,2.8))
+candidates=analysis['candidates']
+for ax,metric,title in zip(axes,['inertia','silhouette'],['Gains slow after three clusters','Separation weakens after three']):
+    ax.plot(candidates.k,candidates[metric],color=gray,marker='o',ms=4)
+    row=candidates.loc[candidates.k.eq(selected_k)].iloc[0]
+    ax.scatter(selected_k,row[metric],color=blue,s=60,zorder=4)
+    ax.axvline(selected_k,color=blue,ls=':',lw=1)
+    ax.set(xlabel='Number of clusters',ylabel='Within-cluster sum of squares' if metric=='inertia' else 'Sample silhouette score',title=title,xticks=candidates.k)
+axes[0].yaxis.set_major_formatter(FuncFormatter(lambda value,pos: f'{value/1000:.0f}'))
+axes[0].set_ylabel('Within-cluster variation (thousands)')
+axes[1].set_ylim(0,.25)
+finish(fig,3)
+```
+
+
+
+Two clusters had the highest silhouette score, **0.221**, but mainly split ordering activity into lower and higher levels. Three clusters retained a score of **0.200** while separating customers with fewer orders into larger- and smaller-basket groups. Within-cluster variation fell **15.4% from two to three**, then **6.9% from three to four**. At four clusters, silhouette dropped to **0.136**. Higher counts added detail without recovering comparable separation.
+
+I selected **three segments** for that interpretability tradeoff, not because every metric declared three optimal. All segments were substantial, ranging from 25.7% to 43.9% of customers. Repeating the three-cluster fit with seeds 609 and 610 produced adjusted Rand scores of **0.993 and 0.993** against the selected labels. A value of one would mean identical assignments. This supported initialization stability, but did not prove stability under new features, new customers, or another time period.
+
+## 4. A two-dimensional view of a larger space
+
+The scatterplot used a reproducible sample of **6,000 customers** solely to reduce overplotting. Every customer was assigned in the full nine-component space. The two displayed axes accounted for **46.1% of the original weighted variance**, so the picture could not show the complete basis for clustering.
+
+Colors, shapes, and segment identifiers remain consistent throughout the report. Larger markers locate the fitted centers projected onto these two axes.
+
+```{python}
+#| label: fig-customer-segments
+#| fig-cap: "A sampled projection of full-data cluster assignments. S1 uses blue circles, S2 orange squares, and S3 green triangles. The projected centers and labels identify the groups without implying perfectly separated customer types."
+#| fig-pos: H
+fig,ax=plt.subplots(figsize=(7.2,3.6))
+for c in range(selected_k):
+    ids=plot_sample[customers.cluster.to_numpy()[plot_sample]==c]
+    ax.scatter(analysis['scores'][ids,0],analysis['scores'][ids,1],s=9,alpha=.22,color=colors[c],marker=markers[c],rasterized=True)
+    center=analysis['centers'][selected_k][c]
+    ax.scatter(center[0],center[1],s=90,color=colors[c],marker=markers[c],edgecolor='white',linewidth=1)
+    ax.annotate(f'S{c+1}',center[:2],xytext=(8,8),textcoords='offset points',weight='bold',color='#263238',bbox=dict(facecolor='white',edgecolor='none',alpha=.9,pad=2))
+ax.set(xlabel=f"PC1 ({analysis['variance'][0]*100:.1f}% of variance)",ylabel=f"PC2 ({analysis['variance'][1]*100:.1f}% of variance)",title='The segments overlap in their two-dimensional projection')
+finish(fig,4)
+```
+
+
+
+S1 extended toward more frequent recorded ordering. S2 and S3 were distinguished more by the basket-size direction. There was overlap, consistent with the modest silhouette score. K-means supplies a definite assignment even for customers close to a boundary; these segments should be read as useful summaries of continuous behavior.
+
+| Segment | Descriptive name | Customers | Share |
+|:--|:--|--:|--:|
+| S1 | Frequent orders | 62,550 | 30.3% |
+| S2 | Fewer orders, larger baskets | 90,563 | 43.9% |
+| S3 | Fewer orders, smaller baskets | 53,096 | 25.7% |
+
+*Shares are rounded and may not sum to exactly 100%.*
+
+## 5. What distinguishes the three segments
+
+I returned to original measurement units to explain the segments. Figure 5 reports medians across customers, giving each customer equal weight. For basket size and cadence, I first calculated each customer's average and then took the segment median. Separate medians are not expected to satisfy the identity between total items, orders, and basket size.
+
+```{python}
+#| label: fig-behavior-profiles
+#| fig-cap: "Segment medians in original units. Sat/Sun item share uses the prepared file's labels. Ordering count, basket size, and cadence informed clustering; total items, weekday share, and aisle diversity help describe the result."
+#| fig-pos: H
+fig,axes=plt.subplots(2,3,figsize=(7.2,3.8))
+for ax,column,title in zip(axes.flat,['orders','items','basket','cadence','day_share','aisles'],
+ ['Orders per history','Items per history','Items per order','Mean gap (days)','Sat/Sun item share (%)','Distinct aisles']):
+    vals=profiles[column].to_numpy()*(100 if column=='day_share' else 1)
+    ax.bar(range(3),vals,color=[colors[c] for c in range(3)],width=.6)
+    for c,value in enumerate(vals):ax.text(c,value,f'{value:.1f}' if column in ['basket','cadence','day_share'] else f'{value:.0f}',ha='center',va='bottom',fontsize=9)
+    ax.set(xticks=range(3),xticklabels=['S1','S2','S3'],title=title,ylim=(0,max(vals)*1.25))
+    ax.tick_params(axis='y',labelsize=8);ax.title.set_fontsize(10)
+finish(fig,5)
+```
+
+
+
+**S1: Frequent orders, 62,550 customers (30.3%).** The median customer had **29 orders, 262 items, and 9.3 items per order**. The median customer-level mean interval was **8.2 days**, much shorter than in the other segments. A median of **40 distinct aisles** suggested a broader recorded shopping history. The Sat/Sun-labeled item share was **33.3%**. This segment was defined mainly by repeated ordering, rather than the largest basket each time.
+
+**S2: Fewer orders, larger baskets, 90,563 customers (43.9%).** The medians were **7 orders, 88 items, and 11.8 items per order**, with **18.1 days** between orders. The median customer used **28 aisles**, and the Sat/Sun-labeled share was **36.6%**. Customers here assembled larger baskets when they ordered, despite a shorter recorded order history than S1.
+
+**S3: Fewer orders, smaller baskets, 53,096 customers (25.7%).** This segment also had **7 median orders** and a similar **18.0-day** cadence, but only **30 items per history and 4.3 per order**. The median history covered **12 aisles**, with a **29.4%** Sat/Sun-labeled share. Similar order counts therefore concealed a materially different basket pattern.
+
+No tiny cluster isolated only extreme purchasers. Even in S1, just **3.3%** of customers exceeded the population's 99th percentile of item volume. All customers remained in the analysis; log transformations reduced the influence of extreme activity without deleting their histories.
+
+## 6. Product mix adds a second layer
+
+A larger share of a customer's basket does not necessarily mean more items purchased in absolute terms. To compare composition fairly, I averaged individual customer proportions within each segment and contrasted them with the mean across all customers. This gave a light purchaser the same weight as a heavy purchaser.
+
+Figure 6 shows the **six departments with the largest range of mean shares across the segments**. The selection focused the display after examining all 21 departments; all 21 had contributed to the model. Values are percentage-point differences, not percentage growth or spending estimates.
+
+```{python}
+#| label: fig-product-preferences
+#| fig-cap: "Customer-weighted department shares relative to the full analytical population. The zero line is the population mean for each department. Shapes and colors match the segment key in Figure 4."
+#| fig-pos: H
+fig,ax=plt.subplots(figsize=(7.2,3.4))
+y=np.arange(len(selected_departments))
+for c in range(3):
+    ax.scatter(preference_gaps[c,selected_departments],y+(c-1)*.17,color=colors[c],marker=markers[c],label=f'S{c+1}',s=38)
+ax.axvline(0,color=gray,lw=1)
+ax.set_yticks(y,[analysis['department_names'][i].replace('dairy eggs','Dairy and eggs').title() for i in selected_departments]);ax.invert_yaxis()
+ax.set(xlabel='Difference from population mean item share (percentage points)',title='Smaller baskets have a higher beverage share')
+ax.legend(frameon=False,ncol=3,fontsize=9,loc='lower right')
+finish(fig,6)
+```
+
+
+
+**S3 had the clearest composition difference.** Beverages represented **15.4%** of its mean customer mix, compared with **9.7%** across the population, a **5.8 percentage-point** difference. Snacks and household products were each about **2.0–2.1 points above** the population mean. Produce was **23.4%**, or **4.6 points below** the population mean. Produce still represented its largest department share, so “beverage-focused” alone would overstate the result.
+
+S1 and S2 were closer on produce, at **29.9% and 29.3%**, respectively. S1 allocated **16.7%** to dairy and eggs and **8.8%** to beverages. S2 allocated **16.1%** to dairy and eggs, **6.9%** to beverages, and **4.0%** to canned goods. Their difference was thus more strongly tied to ordering history and basket size than a completely different grocery mix.
+
+These profiles suggest distinct starting points for recommendations, but they do not reveal household structure, income, or dietary motivations. They describe the observed mix of product records only.
+
+## 7. Business considerations and limits
+
+### Opportunities to test
+
+For **S1**, repeated ordering and broader aisle coverage suggest testing faster reordering tools and reminders based on a customer's own recent history. The short recorded cadence provides a reason to examine convenience, but does not justify sending every customer a message on a fixed schedule.
+
+For **S2**, larger baskets and greater canned-goods representation suggest testing saved shopping lists and relevant basket-completion recommendations. The purpose would be to reduce shopping effort, not to assume that larger orders mean greater spending or profitability.
+
+For **S3**, the higher relative shares of beverages, snacks, and household items suggest testing a compact recommendation panel anchored in those categories. Recommendations should still respond to individual behavior, since department averages conceal variation within each segment.
+
+These are hypotheses for controlled experiments. Before deployment, I would compare relevant engagement measures, such as recommendation acceptance or completed repeat orders, against a control experience and monitor unwanted messages or irrelevant suggestions. The present analysis did not establish that any proposed strategy would improve outcomes.
+
+### What the segments can and cannot tell us
+
+The course materials described a historical pre-2020 dataset covering a 365-day period (Hagstrom, 2026a). Customers nevertheless had different amounts of recorded history. Counts were not annualized rates, and a shorter history did not establish inactivity or churn. Order intervals topped out at 30 days, which limited cadence detail for long gaps. Calendar dates were unavailable, so conventional recency was not calculated.
+
+Items were product records rather than purchased unit quantities; prices, demographic information, costs, and profits were absent. The clustering depended on equal block weighting, transformations, department aggregation, PCA retention, and K-means' distance assumptions. The 80% retention rule lost some detail, while a silhouette of 0.200 indicated overlap rather than sharply separated natural categories. Stability across seeds was a useful but limited check. Sampling affected only the diagnostic score and visualization, not the fitted segments or profile summaries.
+
+The results supported the initial expectation that activity would matter, while showing why purchasing volume alone was insufficient. Customers with similarly short ordering histories differed substantially in basket size and product composition. Three transparent segments captured those distinctions and offered focused questions for customer-experience testing, without turning historical purchasing patterns into claims about who the customers were.
+
+## References
+
+\begingroup
+\everypar{\hangindent=0.25in\hangafter=1}
+
+Chen, D., Sain, S. L., & Guo, K. (2012). Data mining for the online retail industry: A case study of RFM model-based customer segmentation using data mining. *Journal of Database Marketing & Customer Strategy Management, 19*(3), 197–208. <https://doi.org/10.1057/dbm.2012.17>
+
+Hagstrom, G. (2026a). *Data Story 6: Instacart customer segmentation* [Project brief and data archive]. DATA 608 Fall 2026. <https://georgehagstrom.github.io/DATA608Fall2026/assignments/stories/data/DataStory6.pdf>
+
+Hagstrom, G. (2026b). *DATA 608 Meetup 11: Clustering* [Lecture slides]. <https://georgehagstrom.github.io/DATA608Fall2026/meetups/meetup-11/meetup-11.html>
+
+Hahsler, M. (n.d.). Cluster analysis. In *An R companion for introduction to data mining*. Retrieved December 4, 2026, from <https://michael.hahsler.net/Introduction_to_Data_Mining_R_Examples/book/cluster-analysis.html>
+
+\endgroup
+
+*Design note.* Six figures follow the reasoning from purchasing distributions through PCA, cluster selection, projection, customer profiles, and product mix. Segment colors and shapes are consistent; original units and direct labels carry the interpretation.
+
+```{=html}
+<!--
+---
+title: "Story 6: Customer Segmentation at Instacart"
+---
+
+**Assigned:** Week 11 | **Due:** Sunday, November 22 at midnight Eastern | **Points:** 100
+
+This assignment involves using dimensionality reduction, clustering, and other tools to tell a story about the types of customers at Instacart. See the assignment pdf below for details.
+
+### Assignment and Data
+
+- [Data Story 6 Assignment PDF](data/DataStory6.pdf)
+
+<!-- NOTE: The Instacart data archive (DataStory6_files.zip, ~200MB) is too
+     large to commit to this repository. Host it elsewhere (e.g. a release
+     asset, Google Drive, or the original Kaggle source) and link it here.
+     A copy is in the Brightspace export zip under _attachment_dropbox/133/. -->
+- Instacart data archive: **link to be posted**
+
+-->
+```
