@@ -1,0 +1,449 @@
+---
+title: "Data Story 5: Quantifying the Factors that Control Housing Sales Prices"
+subtitle: "DATA 608: Knowledge and Visual Analytics"
+author:
+  - name: "Alina Vikhnevich"
+    affiliation: "CUNY School of Professional Studies"
+date: "2026-12-04"
+format:
+  pdf:
+    documentclass: article
+    papersize: letter
+    geometry: margin=0.8in
+    fontsize: 11pt
+    colorlinks: true
+jupyter: python3
+execute:
+  echo: false
+  warning: false
+  message: false
+  daemon: false
+---
+
+Larger homes may also have better finishes, bigger garages, and different locations. That raised a useful question: **how did size, quality, location, and individual features relate to sale prices after accounting for other recorded attributes?**
+
+My working expectation was that size and material quality would explain much of the variation, with smaller features adding more modest differences. I examined historical Ames sales and translated a simple regression into price comparisons with uncertainty.
+
+```{python}
+#| label: libraries
+#| include: false
+from pathlib import Path
+import hashlib
+import json
+import importlib.metadata
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from matplotlib.ticker import FuncFormatter
+import statsmodels.api as sm
+import statsmodels.formula.api as smf
+from statsmodels.stats.diagnostic import het_breuschpagan
+from statsmodels.stats.outliers_influence import variance_inflation_factor
+from marginaleffects import predictions, comparisons
+from IPython.display import display, Image
+```
+
+```{python}
+#| label: prepare-data
+#| include: false
+root = Path.cwd()
+raw = pd.read_csv(root / 'data/train.csv', keep_default_na=False)
+assert raw.shape == (1460, 81) and raw.Id.is_unique
+assert (raw.SalePrice > 0).all()
+homes = raw.copy()
+# I keep structural absence separate from unknown values.
+missing_counts = {c: int(raw[c].eq('').sum()) for c in raw}
+absence_counts = {c: int(raw[c].eq('NA').sum()) for c in raw if raw[c].eq('NA').any()}
+homes['log_price'] = np.log(homes.SalePrice)
+homes['log_area'] = np.log(homes.GrLivArea)
+homes['log_lot'] = np.log(homes.LotArea)
+homes['age_decades'] = (homes.YrSold - homes.YearBuilt) / 10
+homes['basement_500'] = homes.TotalBsmtSF / 500
+homes['bathrooms'] = homes.FullBath + 0.5 * homes.HalfBath
+# A future-dated remodel cannot establish a completed upgrade at sale.
+homes['remodeled'] = ((homes.YearRemodAdd > homes.YearBuilt) &
+                      (homes.YearRemodAdd <= homes.YrSold)).astype(int)
+homes['sale_type'] = homes.SaleType.where(homes.SaleType.isin(['WD', 'New']), 'Other')
+for column in ['KitchenQual', 'Neighborhood', 'sale_type', 'YrSold']:
+    homes[column] = homes[column].astype(str).astype('category')
+homes['abnormal_sale'] = homes.SaleCondition.eq('Abnorml').astype(int)
+formula = ("log_price ~ log_area + log_lot + OverallQual + OverallCond + age_decades "
+           "+ remodeled + basement_500 + GarageCars + bathrooms + Fireplaces "
+           "+ C(KitchenQual, Treatment(reference='TA')) "
+           "+ C(Neighborhood, Treatment(reference='NAmes')) "
+           "+ C(sale_type, Treatment(reference='WD')) + abnormal_sale + C(YrSold)")
+# These predictors have no missing observations, so no imputation is needed.
+assert homes[['GrLivArea','LotArea','OverallQual','OverallCond','YearBuilt',
+              'TotalBsmtSF','GarageCars','FullBath','HalfBath','Fireplaces',
+              'KitchenQual','Neighborhood','SaleType','SaleCondition','YrSold',
+              'YearRemodAdd']].isin(['', 'NA']).sum().sum() == 0
+```
+
+```{python}
+#| label: fit-and-validate
+#| include: false
+model = smf.ols(formula, homes).fit(cov_type='HC3')
+assert int(model.nobs) == len(homes)
+assert np.linalg.matrix_rank(model.model.exog) == model.model.exog.shape[1]
+bp = het_breuschpagan(model.resid, model.model.exog)
+influence = model.get_influence()
+cooks = influence.cooks_distance[0]
+vifs = {name: float(variance_inflation_factor(model.model.exog, i))
+        for i, name in enumerate(model.model.exog_names) if name != 'Intercept'}
+# Five fixed folds assess error without choosing predictors from held-out sales.
+rng = np.random.default_rng(608)
+folds = np.array_split(rng.permutation(len(homes)), 5)
+oof_log = np.zeros(len(homes))
+oof_price = np.zeros(len(homes))
+baseline = np.zeros(len(homes))
+for test in folds:
+    train = homes.drop(index=test)
+    fold_model = smf.ols(formula, train).fit()
+    oof_log[test] = fold_model.predict(homes.iloc[test])
+    # Smearing is estimated only in the training fold.
+    smear = np.exp(fold_model.resid).mean()
+    oof_price[test] = np.exp(oof_log[test]) * smear
+    baseline[test] = train.SalePrice.median()
+cv_mae = float(np.mean(np.abs(homes.SalePrice - oof_price)))
+cv_rmse = float(np.sqrt(np.mean((homes.SalePrice - oof_price)**2)))
+cv_log_rmse = float(np.sqrt(np.mean((homes.log_price - oof_log)**2)))
+cv_r2 = float(1 - np.sum((homes.SalePrice-oof_price)**2) / np.sum((homes.SalePrice-homes.SalePrice.mean())**2))
+sensitivity = smf.ols(formula, homes.loc[homes.GrLivArea <= 4000]).fit(cov_type='HC3')
+```
+
+```{python}
+#| label: model-comparisons
+#| include: false
+# An actual North Ames home anchors the prediction, not an invented average house.
+candidates = homes.loc[(homes.Neighborhood == 'NAmes') & (homes.OverallQual == 6)
+                       & (homes.KitchenQual == 'TA') & (homes.GarageCars == 2)]
+profile = candidates.loc[[(candidates.GrLivArea - homes.GrLivArea.median()).abs().idxmin()]].copy()
+area_grid = np.linspace(profile.GrLivArea.iloc[0] * .8, profile.GrLivArea.iloc[0] * 1.2, 41)
+grid = pd.concat([profile] * len(area_grid), ignore_index=True)
+grid['GrLivArea'] = area_grid
+grid['log_area'] = np.log(area_grid)
+# marginaleffects supplies robust uncertainty for the fitted log-price predictions.
+predicted = predictions(model, newdata=grid, vcov='HC3').to_pandas()
+curve = np.exp(predicted[['estimate','conf_low','conf_high']].to_numpy())
+manual_prediction = model.get_prediction(grid).summary_frame()
+assert np.allclose(curve[:,0], np.exp(manual_prediction['mean']))
+assert np.allclose(curve[:,1:], np.exp(manual_prediction[['mean_ci_lower','mean_ci_upper']]), rtol=1e-4)
+feature_specs = [
+    ('Living area: 10% larger', 'log_area', np.log(1.1)),
+    ('Material / finish quality: +1 point', 'OverallQual', 1),
+    ('Lot area: 10% larger', 'log_lot', np.log(1.1)),
+    ('Age: 10 years older', 'age_decades', 1),
+    ('Basement: 500 more sq ft', 'basement_500', 1),
+    ('Garage: one more car space', 'GarageCars', 1),
+    ('Above-ground bathrooms: +1 full', 'bathrooms', 1),
+    ('Fireplaces: one more', 'Fireplaces', 1),
+    ('Kitchen: good versus typical', "C(KitchenQual, Treatment(reference='TA'))[T.Gd]", 1),
+    ('Kitchen: excellent versus typical', "C(KitchenQual, Treatment(reference='TA'))[T.Ex]", 1)]
+feature_rows = []
+for label, term, step in feature_specs:
+    estimate = model.params[term] * step
+    se = model.bse[term] * abs(step)
+    values = 100 * np.expm1([estimate, estimate-1.96*se, estimate+1.96*se])
+    feature_rows.append([label, term, *values, 100*np.expm1(sensitivity.params[term]*step)])
+features = pd.DataFrame(feature_rows, columns=['label','term','estimate','low','high','sensitivity'])
+# I independently check a feature contrast through marginaleffects.
+garage_check = comparisons(model, newdata=profile, variables={'GarageCars':[1,2]}, vcov='HC3').to_pandas()
+assert np.isclose(garage_check['estimate'].iloc[0], model.params['GarageCars'])
+location_rows = []
+for name, count in homes.Neighborhood.value_counts().items():
+    if count < 50 or name == 'NAmes':
+        continue
+    term = f"C(Neighborhood, Treatment(reference='NAmes'))[T.{name}]"
+    estimate, se = model.params[term], model.bse[term]
+    location_rows.append([name, int(count), * (100*np.expm1([estimate,estimate-1.96*se,estimate+1.96*se]))])
+locations = pd.DataFrame(location_rows, columns=['name','n','estimate','low','high']).sort_values('estimate')
+```
+
+```{python}
+#| label: plot-style
+#| include: false
+plt.rcParams.update({'font.family':'DejaVu Sans', 'font.size':10,
+    'axes.spines.top':False,'axes.spines.right':False,'axes.titleweight':'bold',
+    'axes.labelcolor':'#263238','text.color':'#263238','axes.titlesize':12})
+blue, orange, gray = '#0072B2', '#D55E00', '#87939B'
+dollars = FuncFormatter(lambda x, pos: f'${x/1000:,.0f}k')
+(root / 'figures').mkdir(exist_ok=True)
+def finish(fig, number):
+    fig.tight_layout()
+    path = root / 'figures' / f'figure{number}.png'
+    fig.savefig(path, dpi=180, bbox_inches='tight', facecolor='white')
+    plt.close(fig)
+    display(Image(filename=str(path)))
+```
+
+## 1. What the sales distribution reveals
+
+The professor-provided file contained 1,460 sales and 81 columns, with no duplicate identifiers. Transactions covered 2006–2010. These were a subset of the educational Ames dataset described by De Cock (2011), not a sample of today's national housing market. All prices below are nominal dollars from those historical sales (Hagstrom, 2026a).
+
+```{python}
+#| label: plot-price-distribution
+#| fig-pos: H
+fig, axes = plt.subplots(1, 2, figsize=(7.2, 2.65))
+axes[0].hist(homes.SalePrice, bins=np.arange(0,800001,25000), color=gray, edgecolor='white')
+axes[0].axvline(homes.SalePrice.median(),color=blue,lw=2,label=f'Median ${homes.SalePrice.median():,.0f}')
+axes[0].set(xlabel='Sale price (historical USD)',ylabel='Number of sales',title='A long upper tail')
+axes[0].xaxis.set_major_formatter(dollars); axes[0].legend(frameon=False,fontsize=8)
+axes[1].hist(homes.log_price,bins=25,color=blue,edgecolor='white')
+axes[1].set(xlabel='Natural log of sale price',ylabel='Number of sales',title='Log prices are less skewed')
+finish(fig,1)
+```
+
+*Figure 1. The same sales on dollar and natural-log scales. Source for all figures: professor-provided Ames training data (Hagstrom, 2026a); calculations and model estimates are mine.*
+
+The median sale price was $163,000. A small number of expensive properties stretched the dollar distribution to the right. Skewness fell from 1.88 for prices to 0.12 for log prices. That supported modeling proportional differences with a log outcome, while still checking the residuals rather than assuming the transformation solved every problem. The paired histograms follow Module 8's emphasis on examining distribution shape (Hagstrom, 2026c).
+
+## 2. Separating size from the rest of the house
+
+### Preparation and specification
+
+The dictionary distinguished absent features from unknown information. For example, `NA` could mean no garage or no fireplace, but missing frontage was unknown. I preserved those tokens and retained zero garage capacity and zero basement area. Every selected predictor was complete, so the model required no imputation or row deletion. The unused frontage variable had 259 missing values.
+
+I fitted ordinary least squares to natural-log sale price. Predictors were log living area, log lot area, material/finish quality, physical condition, age at sale, remodeling history, basement area, garage capacity, above-ground bathrooms, fireplaces, kitchen quality, neighborhood, sale type, abnormal-sale status, and sale year. Quality and condition retained their 1–10 scores; this assumed a constant log-price step between adjacent scores. Age was measured in decades, and remodeling meant a recorded remodel year after construction and no later than sale. One record had a future-dated remodel; it was not treated as a completed upgrade.
+
+Garage capacity represented garage size, avoiding its strong correlation with garage area (0.88). Above-ground bathrooms combined full baths plus half the number of half baths. Basement area was separate from above-ground living area. These choices kept distinct concepts while avoiding duplicate measures of the same space.
+
+```{python}
+#| label: plot-observed-size
+#| fig-pos: H
+fig, ax = plt.subplots(figsize=(7.2,3.1))
+for low, high, label, color in [(1,5,'Quality 1–5',gray),(6,7,'Quality 6–7',blue),(8,10,'Quality 8–10',orange)]:
+    subset=homes.loc[homes.OverallQual.between(low,high)]
+    ax.scatter(subset.GrLivArea,subset.SalePrice,s=11,alpha=.5,color=color,label=label,marker={1:'o',6:'s',8:'^'}[low],rasterized=True)
+ax.set(xlabel='Above-ground living area (sq ft)',ylabel='Observed sale price',title='Size and material quality travel together')
+ax.yaxis.set_major_formatter(dollars);ax.legend(frameon=False,fontsize=9)
+finish(fig,2)
+```
+
+*Figure 2. Observed prices, not adjusted model estimates. Quality groups summarize the dictionary's material and finish ratings. All sales, including the four homes above 4,000 square feet, remain visible.*
+
+The scatterplot showed why a price-per-square-foot comparison alone would be incomplete. Living area and quality were positively correlated (0.59), and higher-quality properties occupied much of the upper price range. Regression allowed each comparison to account for the other included characteristics, following the model-visualization emphasis in Module 9 (Hagstrom, 2026d).
+
+Kitchen quality used typical/average as its reference; neighborhood used North Ames; sale type used conventional warranty deed; and sale year used 2006. Sale types were grouped as conventional, new, or other to avoid fitting tiny transaction categories. A separate flag identified abnormal sales. The additive specification contained 45 estimated parameters including the intercept, with no automated feature selection or interactions.
+
+## 3. A price curve for one observed home
+
+### Predictions tied to an observed property
+
+To keep the example grounded, I selected an actual North Ames home with quality score 6, a typical kitchen, and a two-car garage, choosing the eligible home closest to the sample's median living area. Record 348 had 1,478 square feet, was built in 1960, and sold in 2009. It also had a 17,600-square-foot lot, 1,478 square feet of basement, two above-ground full bathrooms, and two fireplaces. All its other recorded predictors stayed fixed.
+
+I varied only living area by 20% in either direction, from about 1,182 to 1,774 square feet. This was a local hypothetical comparison within the observed size range, not a reconstruction of the building or a proposed extension. The curve describes this profile, not an average across all homes.
+
+```{python}
+#| label: plot-adjusted-area
+#| fig-pos: H
+fig,ax=plt.subplots(figsize=(7.2,3.1))
+ax.fill_between(area_grid,curve[:,1],curve[:,2],color=blue,alpha=.18,label='95% confidence band')
+ax.plot(area_grid,curve[:,0],color=blue,lw=2,label='Conditional geometric mean')
+ax.axvline(profile.GrLivArea.iloc[0],color=gray,ls=':',label='Observed home size')
+ax.set(xlabel='Above-ground living area (sq ft)',ylabel='Modeled price (historical USD)',title='A local size comparison holds other attributes fixed')
+ax.yaxis.set_major_formatter(dollars);ax.legend(frameon=False,fontsize=8)
+finish(fig,3)
+```
+
+*Figure 3. Conditional geometric-mean price for the selected profile. The shaded region is a pointwise 95% confidence band for the fitted relationship, not a prediction interval for an individual sale.*
+
+The fitted price rose from about $162,669 at the lower size to $188,115 at the upper size. Their respective confidence intervals were $153,452–$172,441 and $177,367–$199,514. More locally, a 10% increase in living area corresponded to a **3.5% price difference**, with a 95% interval of 3.0%–3.9%, holding the included attributes constant.
+
+The price scale needs care. Exponentiating a fitted mean log price gives a **conditional geometric mean**, a multiplicative measure of the price center. It does not automatically give the expected arithmetic mean dollar price. I kept that distinction in the label rather than claiming the curve represented average sale proceeds. The Python `marginaleffects` package generated the log-scale predictions and robust intervals, which I checked against Statsmodels before exponentiating them (Arel-Bundock et al., 2024).
+
+A confidence band measures uncertainty in the fitted relationship. Actual sale prices vary much more because the model cannot capture every property or transaction detail. This distinction follows Wilke's (2019) guidance on making uncertainty explicit.
+
+## 4. What individual features add to the comparison
+
+### Translating model estimates into useful comparisons
+
+I converted each specified log-price contrast to a percentage using $100[\exp(\Delta)-1]$. Continuous contrasts used meaningful increments; kitchen contrasts compared named categories. The other included predictors stayed fixed. These were model-implied associations, not estimated renovation returns. Each interval used HC3 robust uncertainty to allow unequal residual variance.
+
+The increments differ, so Figure 4 is a set of practical comparisons, not a universal ranking of predictor importance. The model assumes the percentage contrast is constant across profiles; dollar differences would depend on the starting price.
+
+```{python}
+#| label: plot-feature-comparisons
+#| fig-pos: H
+fig,ax=plt.subplots(figsize=(7.2,4.0))
+y=np.arange(len(features))
+ax.axvline(0,color=gray,lw=1)
+ax.errorbar(features.estimate,y,xerr=[features.estimate-features.low,features.high-features.estimate],fmt='o',color=blue,capsize=3)
+ax.scatter(features.sensitivity,y,marker='x',s=25,color=orange,label='Sensitivity: without four largest homes')
+ax.set_yticks(y,features.label,fontsize=9);ax.invert_yaxis()
+ax.set(xlabel='Adjusted price difference (%) with 95% confidence intervals',title='Compare features in percentages, with uncertainty')
+ax.legend(frameon=False,fontsize=8,loc='upper center',bbox_to_anchor=(.5,-.18))
+finish(fig,4)
+```
+
+*Figure 4. Adjusted percentage differences and individual 95% confidence intervals from the full model. Orange crosses show a sensitivity fit excluding the four homes above 4,000 square feet; the main analysis retained them.*
+
+One higher material/finish rating was associated with **5.9% higher prices** (4.7%–7.0%). A garage with one additional car space corresponded to **5.7%** (3.7%–7.8%), and one additional fireplace to **3.9%** (2.4%–5.3%). These comparisons account for size, location, and the other modeled attributes.
+
+Kitchen quality still carried information after adjusting for the broader material/finish score. Good versus typical kitchens differed by **3.1%** (1.3%–4.9%); excellent versus typical differed by **12.3%** (7.7%–17.1%). The latter was a comparison of recorded quality categories, not evidence that replacing a kitchen would produce that gain.
+
+Some features were less clearly separated. An additional above-ground full bathroom corresponded to only **0.2%** (−2.2%–2.6%). The data did not establish a distinct positive bathroom association once size and related features were included. Another 500 square feet of basement corresponded to **4.4%** (−0.3%–9.4%), but the sensitivity estimate rose to 7.3%. That dependence on unusual homes makes basement pricing a less stable takeaway.
+
+## 5. Location remains part of the price
+
+The model included all 25 neighborhoods, with North Ames as the reference. Figure 5 displayed the 11 other neighborhoods with at least 50 sales. This display threshold kept the visual focused on better-represented areas; it did not remove smaller neighborhoods from estimation. North Ames itself had 225 sales.
+
+These contrasts compared otherwise equal recorded predictors under the model. They were not raw neighborhood medians and did not suggest that a house could physically move between locations. Some combinations of housing attributes were less common in particular neighborhoods, so the adjustment remained dependent on the additive model.
+
+```{python}
+#| label: plot-location-comparisons
+#| fig-pos: H
+fig,ax=plt.subplots(figsize=(7.2,3.4))
+location_names = {'OldTown':'Old Town','Edwards':'Edwards','NWAmes':'Northwest Ames','Sawyer':'Sawyer','Gilbert':'Gilbert','BrkSide':'Brookside','SawyerW':'Sawyer West','CollgCr':'College Creek','Somerst':'Somerset','Crawfor':'Crawford','NridgHt':'Northridge Heights'}
+y=np.arange(len(locations))
+ax.axvline(0,color=gray,lw=1)
+ax.errorbar(locations.estimate,y,xerr=[locations.estimate-locations.low,locations.high-locations.estimate],fmt='o',color=blue,capsize=3)
+ax.set_yticks(y,[f'{location_names[r.name]} (n={r.n})' for r in locations.itertuples()],fontsize=9)
+ax.set(xlabel='Adjusted difference from North Ames (%) with 95% CIs',title='Neighborhood differences remain after adjustment')
+finish(fig,5)
+```
+
+*Figure 5. Adjusted differences from North Ames for neighborhoods with at least 50 sales. Intervals are individual 95% confidence intervals, not simultaneous intervals for every comparison.*
+
+Northridge Heights was estimated **14.6% above North Ames** (5.6%–24.4%), while Old Town was **7.2% below** (−11.8% to −2.3%). Crawford and Somerset also had positive adjusted differences. Several other intervals crossed zero, making a strict neighborhood ranking unwarranted.
+
+For property comparison, this means that matching square footage and kitchen quality is not enough. Location retained information associated with price. The neighborhood term could reflect access, housing stock, or other omitted attributes, but the data did not isolate those explanations. The estimate should guide a search for closer comparable sales, not become a causal claim about the neighborhood itself.
+
+## 6. How much confidence should we place in the model?
+
+### Fit, held-out error, and diagnostic checks
+
+The model explained **89.2% of variation in log prices** in the fitting sample; adjusted $R^2$ was 88.9%. For a separate check, I used five reproducible random folds. Each sale was predicted from a model trained without that fold, with no tuning against the held-out outcomes.
+
+To calculate dollar errors, I multiplied exponentiated predictions by the mean exponentiated residual from the training fold only. This smearing correction approximated arithmetic-mean predictions without using held-out prices. A single correction factor still assumes that the retransformation adjustment is similar across properties, which is imperfect when residual variability differs.
+
+```{python}
+#| label: plot-model-diagnostics
+#| fig-pos: H
+fig,axes=plt.subplots(1,2,figsize=(7.2,3.0))
+axes[0].scatter(homes.SalePrice,oof_price,s=8,alpha=.35,color=blue)
+lim=max(homes.SalePrice.max(),oof_price.max())*1.03
+axes[0].plot([0,lim],[0,lim],color=gray,ls='--')
+axes[0].set(xlim=(0,lim),ylim=(0,lim),xlabel='Observed sale price',ylabel='Held-out prediction',title='Five-fold held-out predictions')
+axes[0].set_xticks([0,500000,1000000]); axes[0].set_yticks([0,500000,1000000])
+axes[0].xaxis.set_major_formatter(dollars);axes[0].yaxis.set_major_formatter(dollars)
+axes[1].scatter(model.fittedvalues,model.resid,s=8,alpha=.3,color=gray)
+smoothed=sm.nonparametric.lowess(model.resid,model.fittedvalues,frac=.4)
+axes[1].plot(smoothed[:,0],smoothed[:,1],color=orange,lw=2)
+axes[1].axhline(0,color=blue,lw=1)
+axes[1].set(xlabel='Fitted log price',ylabel='Observed minus fitted log price',title='Residuals reveal remaining error')
+finish(fig,6)
+```
+
+*Figure 6. Left: held-out dollar predictions against observed sales, with an equality line. Right: full-model log residuals with a smooth trend. Extreme errors are retained rather than hidden by axis limits.*
+
+Held-out mean absolute error was **$17,444**, compared with $55,567 for predicting each training fold's median. Root mean squared error was **$38,132**, much larger because it penalized the unusual large errors more heavily. Held-out dollar-scale $R^2$ was 0.769, and log-scale RMSE was 0.140. These measures describe different scales and should not be confused with the fitting-sample log $R^2$.
+
+Residuals showed remaining tail errors and some curvature. The Breusch–Pagan test indicated unequal variance ($p<.001$), supporting HC3 intervals. Robust uncertainty does not repair misspecification or make extreme-property predictions reliable. The largest variance-inflation factor was 6.61 for age, followed by 4.22 for log living area. Age remained because it was a relevant adjustment, but its overlap with neighborhood and other features limited precision.
+
+Cook's distance flagged 85 sales above the screening rule $4/n$. Records 1299 and 524 were particularly influential: both were large, high-quality homes with relatively low prices and partial-sale classifications. I retained every observation because unusual values alone did not establish an error. A sensitivity fit omitted all four homes above 4,000 square feet, including the two expensive ones. The living-area estimate changed only from 3.48% to 3.58%, while the basement estimate changed more substantially, as Figure 4 shows.
+
+## 7. Practical meaning and limitations
+
+### What the comparisons support
+
+The results supported the expectation that size and material quality mattered, while showing that individual features could still distinguish otherwise similar recorded properties. A useful comparison would start with location, living area, age, and condition, then examine garage capacity, kitchen quality, and fireplaces. The bathroom result also showed why a feature that looks valuable in isolation may add little separate information once related characteristics are included.
+
+For an analyst reviewing comparable sales, the practical priorities are to:
+
+- Match major property characteristics before applying feature-level adjustments.
+- Use the uncertainty ranges, especially for basements and sparsely represented property profiles.
+- Review unusual sale circumstances and large model errors individually rather than accepting a fitted price as an appraisal.
+
+### Limits of the evidence
+
+The sales were observational and historical. The model could not rule out omitted features, differences in buyer preferences, local market conditions, or spatially related errors. Kitchen quality and material ratings partly overlap and involve judgment. The linear score effects, constant percentage contrasts, and absence of interactions simplified interpretation at the cost of flexibility. Category comparisons also depend on sufficient similarity between the properties being compared.
+
+The confidence intervals were conditional on this specification and were not adjusted for multiple comparisons. Cross-validation measured performance within this historical sample, not forecasting ability in a later market. Neither expenses nor renovation costs were modeled, so price differences cannot establish investment profitability.
+
+The answer to the research question was therefore conditional: larger living area, stronger material ratings, certain locations, and selected features were associated with higher prices after adjustment, but not every apparent amenity premium survived the comparison. The most useful output was a transparent set of price comparisons and limits, rather than a promise of what a particular improvement would earn.
+
+## References
+
+\begingroup
+\everypar{\hangindent=0.25in\hangafter=1}
+
+Arel-Bundock, V., Greifer, N., & Heiss, A. (2024). How to interpret statistical models using marginaleffects for R and Python. *Journal of Statistical Software, 111*(9), 1–32. <https://doi.org/10.18637/jss.v111.i09>
+
+De Cock, D. (2011). Ames, Iowa: Alternative to the Boston housing data as an end of semester regression project. *Journal of Statistics Education, 19*(3). <https://doi.org/10.1080/10691898.2011.11889627>
+
+Hagstrom, G. (2026a). *Ames housing training data and data description* [Data set and codebook]. DATA 608 Fall 2026. <https://georgehagstrom.github.io/DATA608Fall2026/assignments/stories/data/train.csv> and <https://georgehagstrom.github.io/DATA608Fall2026/assignments/stories/data/data_description.txt>
+
+Hagstrom, G. (2026b). *Data Story 5: Quantifying the factors that control housing sales prices*. DATA 608 Fall 2026. <https://georgehagstrom.github.io/DATA608Fall2026/assignments/stories/story5.html>
+
+Hagstrom, G. (2026c). *DATA 608 Meetup 8: Visualizing distributions* [Lecture slides]. <https://georgehagstrom.github.io/DATA608Fall2026/meetups/meetup-8/meetup-8.html>
+
+Hagstrom, G. (2026d). *DATA 608 Meetup 9: Models and uncertainty* [Lecture slides]. <https://georgehagstrom.github.io/DATA608Fall2026/meetups/meetup-9/meetup-9.html>
+
+Wilke, C. O. (2019). Visualizing uncertainty. In *Fundamentals of data visualization*. O'Reilly Media. <https://clauswilke.com/dataviz/visualizing-uncertainty.html>
+
+\endgroup
+
+*Design note.* Following the course brief (Hagstrom, 2026b), the six figures move from observed distributions to model interpretation and validation. Blue identifies the main estimates, orange identifies quality emphasis or sensitivity checks, and gray supplies context. Position, interval marks, and labels carry the comparisons alongside color.
+
+```{python}
+#| label: record-validation
+#| include: false
+validation = {
+ 'rows':len(homes),'columns':raw.shape[1],'duplicate_ids':int(raw.Id.duplicated().sum()),
+ 'future_remodel_dates':int((raw.YearRemodAdd > raw.YrSold).sum()),
+ 'duplicate_attributes':int(raw.drop(columns='Id').duplicated().sum()),
+ 'blank_counts':{k:v for k,v in missing_counts.items() if v},'na_token_counts':absence_counts,
+ 'formula':formula,'parameters':len(model.params),'price_median':float(homes.SalePrice.median()),
+ 'price_skew':float(homes.SalePrice.skew()),'log_price_skew':float(homes.log_price.skew()),
+ 'r_squared_log':float(model.rsquared),'adjusted_r_squared_log':float(model.rsquared_adj),
+ 'cv_mae':cv_mae,'cv_rmse':cv_rmse,'cv_log_rmse':cv_log_rmse,'cv_r_squared_dollars':cv_r2,
+ 'baseline_mae':float(np.mean(np.abs(homes.SalePrice-baseline))),
+ 'breusch_pagan_p':float(bp[1]),'vif':vifs,
+ 'numeric_correlations':homes[['GrLivArea','OverallQual','LotArea','GarageCars','GarageArea','TotalBsmtSF','bathrooms','age_decades']].corr().round(4).to_dict(),
+ 'influential_count_4_over_n':int((cooks>4/len(homes)).sum()),
+ 'top_influential':homes.loc[np.argsort(cooks)[-5:],['Id','GrLivArea','SalePrice']].assign(cooks_distance=np.sort(cooks)[-5:]).to_dict('records'),
+ 'sensitivity_removed_ids':homes.loc[homes.GrLivArea>4000,'Id'].tolist(),
+ 'features':features.to_dict('records'),'locations':locations.to_dict('records'),
+ 'profile':profile[['Id','GrLivArea','OverallQual','Neighborhood','KitchenQual','GarageCars','YearBuilt','YrSold','LotArea','TotalBsmtSF','bathrooms','Fireplaces','SalePrice']].to_dict('records')[0],
+ 'curve_start':curve[0].tolist(),'curve_end':curve[-1].tolist(),
+ 'files_sha256':{f.name:hashlib.sha256(f.read_bytes()).hexdigest() for f in (root/'data').iterdir()},
+ 'marginaleffects_crosschecks_passed':True,'figures':6,
+ 'versions':{x:importlib.metadata.version(x) for x in ['pandas','numpy','matplotlib','scipy','statsmodels','patsy','marginaleffects','ipykernel','nbclient','nbformat','PyYAML']}}
+(root/'validation.json').write_text(json.dumps(validation,indent=2,allow_nan=False)+'\n')
+```
+
+<!--
+Professor’s original assignment instructions, transcribed verbatim from the published page.
+Data Story 5: Quantifying the Factors that Control Housing Sales Prices
+
+
+
+
+
+
+    
+  
+    
+  
+  
+
+
+
+
+
+
+Assignment
+You have been given a dataset consisting of a single file, train.csv, and a data dictionary data_description.txt:
+
+train.csv
+data_description.txt
+
+This dataset contains the sales price of each home as well as other attributes of the home and the sales transaction, such as the lot size, the square footage of each floor, when the home was built and remodeled, whether the kitchen is upgraded, etc.
+These variables are closely associated with the sales price of the home. This dataset is a model dataset for demonstrating machine learning techniques and for prediction.
+Here our goal is to use a simple statistical model to tell a story about the factors that affect housing prices. I want you to build a linear regression/generalized linear model that incorporates several variables that influence housing prices (you should include the most influential factors on housing prices such as square footage, overall quality, lot size, type of sale, etc, but also pick a few smaller factors whose marginal effects can be calculated and plotted such as garage size or kitchen quality), and then make model visualizations to tell your story. I highly encourage you to use the marginaleffects package to help with making visualizations. If you see fit, you can also use dimensionality reduction techniques to improve your understanding of the dataset.
+
+
+Tips and Information About the Ames Dataset
+This dataset was downloaded from kaggle, which holds periodic introductory competitions using this data. It was originally compiled by De Cock for educational purposes. Skim this article for some tips on using this dataset: De Cock 2011. De Cock makes some suggestions for simplifying the data that you can take if you need to.
+The assignment is much more about using visualizations to explain your model and its meaning than it is about making a fancy model or predictions. If you are feeling stuck with modeling or feeling analysis paralysis, feel free to see how others have modeled this dataset. I recommend using simple models (linear regression and close variants), but if you feel like you can make visualizations showing the importance of individual factors using other modeling frameworks you may use those other models.
+-->
